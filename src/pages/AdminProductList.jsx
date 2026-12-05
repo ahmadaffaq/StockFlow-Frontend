@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchProducts } from '../redux/productsSlice';
-import { Grid, Card, CardContent, Typography, CardHeader, CardMedia, Fade, Box, Button, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, InputAdornment, Paper, Divider, Tooltip, Chip, FormControl, InputLabel, Select, Autocomplete } from '@mui/material';
+import { Grid, Card, CardContent, Typography, CardHeader, CardMedia, Fade, Box, Button, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, InputAdornment, Paper, Divider, Tooltip, Chip, FormControl, InputLabel, Select, Autocomplete, Tabs, Tab } from '@mui/material';
 import IconButton from '@mui/material/IconButton';
 import DeleteIcon from '@mui/icons-material/Delete';
+import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
+import ArchiveIcon from '@mui/icons-material/Archive';
+import UnarchiveIcon from '@mui/icons-material/Unarchive';
 import SearchIcon from '@mui/icons-material/Search';
 import EditIcon from '@mui/icons-material/Edit';
 import VisibilityIcon from '@mui/icons-material/Visibility';
@@ -34,7 +37,9 @@ const AdminProductList = () => {
   // Detail dialog state
   const [detailProduct, setDetailProduct] = useState(null);
   const dispatch = useDispatch();
-  const { items, status } = useSelector(state => state.products);
+  const productState = useSelector(state => state.products);
+  const items = Array.isArray(productState.items) ? productState.items : [];
+  const status = productState.status;
   const [open, setOpen] = useState(false);
   const [editProduct, setEditProduct] = useState(null);
   const [form, setForm] = useState({});
@@ -45,8 +50,10 @@ const AdminProductList = () => {
   const [filterCategory, setFilterCategory] = useState('');
   const [filterBrand, setFilterBrand] = useState('');
   const [vendors, setVendors] = useState([]);
+  const [pendingWarrantyByProduct, setPendingWarrantyByProduct] = useState({});
   const { darkMode } = useDarkMode();
   const [brands, setBrands] = useState([]);
+  const [productView, setProductView] = useState('active');
 
   // Get all unique categories from products
   const allCategories = Array.from(new Set(items.map(p => p.category).filter(Boolean)));
@@ -56,12 +63,30 @@ const AdminProductList = () => {
   // const allCategories = Array.from(new Set([...categories, ...items.map(p => p.category).filter(Boolean)]));
 
   useEffect(() => {
-    dispatch(fetchProducts());
+    dispatch(fetchProducts('all'));
   }, [dispatch]);
 
   useEffect(() => {
-    const onChanged = () => dispatch(fetchProducts());
-    const onStorage = (e) => { if (e.key === 'products:changed' || e.key === 'sales:changed') dispatch(fetchProducts()); };
+    const loadPendingWarrantyClaims = async () => {
+      try {
+        const response = await API.get('/sales/warranty/pending');
+        const totals = {};
+        (Array.isArray(response.data) ? response.data : []).forEach(claim => {
+          const productKey = String(claim.productId || claim.SKU || '').trim();
+          if (productKey) totals[productKey] = (totals[productKey] || 0) + (Number(claim.quantity) || 0);
+        });
+        setPendingWarrantyByProduct(totals);
+      } catch (requestError) {
+        setPendingWarrantyByProduct({});
+      }
+    };
+    const refreshProducts = () => {
+      dispatch(fetchProducts('all'));
+      loadPendingWarrantyClaims();
+    };
+    refreshProducts();
+    const onChanged = refreshProducts;
+    const onStorage = (e) => { if (e.key === 'products:changed' || e.key === 'sales:changed') refreshProducts(); };
     window.addEventListener('products:changed', onChanged);
     window.addEventListener('storage', onStorage);
     return () => { window.removeEventListener('products:changed', onChanged); window.removeEventListener('storage', onStorage); };
@@ -71,10 +96,7 @@ const AdminProductList = () => {
   useEffect(() => {
     const fetchVendors = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const res = await API.get('/vendors', {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await API.get('/vendors');
         setVendors(res.data);
       } catch (err) {
         console.error('Error fetching vendors:', err);
@@ -109,6 +131,8 @@ const AdminProductList = () => {
 
   // Filtering
   const filteredItems = items.filter(product => {
+    const currentStatus = product.status || 'active';
+    if (currentStatus !== productView) return false;
     const matchesSearch =
       product.name.toLowerCase().includes(search.toLowerCase()) ||
       product.SKU.toLowerCase().includes(search.toLowerCase()) ||
@@ -144,14 +168,12 @@ const AdminProductList = () => {
   const handleImageUpload = async () => {
     if (!imageFile) return;
     setUploading(true);
-    const token = localStorage.getItem('token');
     const formData = new FormData();
     formData.append('image', imageFile);
     try {
       const res = await API.post('/upload', formData, {
         headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data',
+'Content-Type': 'multipart/form-data',
         },
       });
       setForm(prev => ({ ...prev, image: res.data.url }));
@@ -165,65 +187,47 @@ const AdminProductList = () => {
 
   const handleUpdate = async () => {
     try {
-      const token = localStorage.getItem('token');
-
-      // Check if warrantyClaimedPieces is being reduced, restock the difference
-      const oldClaimedPieces = Number(editProduct.warrantyClaimedPieces || 0);
-      const newClaimedPieces = Number(form.warrantyClaimedPieces || 0);
-      const piecesToRestock = Math.max(0, oldClaimedPieces - newClaimedPieces);
-
-      let updatedForm = { ...form };
-
-      if (piecesToRestock > 0) {
-        const piecesPerCarton = Number(form.piecesPerCarton) || 1;
-        const originalTotalPieces = Number(editProduct.totalPieces) || 0;
-        const newTotalPieces = originalTotalPieces + piecesToRestock;
-
-        let newCartons = Math.floor(newTotalPieces / piecesPerCarton);
-        let newLosePieces = newTotalPieces % piecesPerCarton;
-        const stockQuantity = newCartons + (newLosePieces > 0 ? 1 : 0);
-
-        const costPerPiece = Number(form.costPerPiece) || 0;
-        const sellingPerPiece = Number(form.sellingPerPiece) || 0;
-        const perPieceProfit = sellingPerPiece - costPerPiece;
-        const totalUnitCost = costPerPiece * newTotalPieces;
-        const totalUnitProfit = perPieceProfit * newTotalPieces;
-
-        updatedForm = {
-          ...updatedForm,
-          totalPieces: newTotalPieces,
-          cartonQuantity: newCartons,
-          losePieces: newLosePieces,
-          stockQuantity: stockQuantity,
-          perPieceProfit: perPieceProfit,
-          totalUnitCost: totalUnitCost,
-          totalUnitProfit: totalUnitProfit
-        };
-      }
-
-      await API.put(`/products/${editProduct._id}`, updatedForm, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      // The API derives available stock from carton quantity, loose pieces, and
+      // warranty claimed pieces. Preserve the entered quantities and let it
+      // recalculate; adjusting totalPieces here would reduce stock twice.
+      await API.put(`/products/${editProduct._id}`, form);
       setOpen(false);
       setEditProduct(null);
       setError('');
       setImageFile(null);
-      dispatch(fetchProducts());
+      dispatch(fetchProducts('all'));
     } catch (err) {
       setError('Failed to update product');
     }
   };
 
-  const handleDelete = async (id) => {
-    if (!window.confirm('Are you sure you want to delete this product?')) return;
+  const changeProductStatus = async (product, nextStatus) => {
+    const quantity = Math.max(0, Number(product.totalPieces) || 0);
+    const warrantyQuantity = Math.max(0, Number(product.warrantyClaimedPieces) || 0);
+    if (nextStatus === 'trashed' && !window.confirm(
+      `Move "${product.name}" to Trash? This will not change accounting. It still has ${formatNum(quantity)} available pieces and ${formatNum(warrantyQuantity)} warranty-claimed pieces. Permanent deletion is allowed only after both quantities are zero.`
+    )) return;
     try {
-      const token = localStorage.getItem('token');
-      await API.delete(`/products/${id}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      dispatch(fetchProducts());
+      await API.patch(`/products/${product._id}/status`, { status: nextStatus });
+      dispatch(fetchProducts('all'));
     } catch (err) {
-      alert('Failed to delete product');
+      alert(err.response?.data?.message || 'Could not update product status.');
+    }
+  };
+
+  const permanentlyDeleteProduct = async (product) => {
+    const quantity = Math.max(0, Number(product.totalPieces) || 0);
+    const warrantyQuantity = Math.max(0, Number(product.warrantyClaimedPieces) || 0);
+    if (quantity > 0 || warrantyQuantity > 0) {
+      alert(`Empty the product's available stock and resolve its ${formatNum(warrantyQuantity)} warranty-claimed pieces before permanent deletion. Restore the product first if you need to sell or adjust its stock.`);
+      return;
+    }
+    if (!window.confirm(`Permanently delete "${product.name}"? Its stock is zero, so this will not change inventory accounting. This cannot be undone.`)) return;
+    try {
+      await API.delete(`/products/${product._id}/permanent`);
+      dispatch(fetchProducts('all'));
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not permanently delete product.');
     }
   };
 
@@ -255,6 +259,11 @@ const AdminProductList = () => {
           </Grid>
         </Grid>
         <Divider sx={{ mb: 3 }} />
+        <Tabs value={productView} onChange={(_event, value) => setProductView(value)} sx={{ mb: 2 }}>
+          <Tab value="active" label={`Products (${items.filter(p => (p.status || 'active') === 'active').length})`} />
+          <Tab value="draft" label={`Drafts (${items.filter(p => p.status === 'draft').length})`} />
+          <Tab value="trashed" label={`Trash (${items.filter(p => p.status === 'trashed').length})`} />
+        </Tabs>
         {/* Filtering */}
         <Box sx={{ display: 'flex', gap: 2, mb: 3, flexWrap: 'wrap', justifyContent: 'left' }}>
           <TextField
@@ -334,6 +343,12 @@ const AdminProductList = () => {
                     subheader={`SKU: ${product.SKU}`}
                   />
                   <CardContent>
+                    {product.status && product.status !== 'active' && <Chip size="small" sx={{ mb: 1 }} label={product.status === 'trashed' ? 'In Trash' : 'Draft'} color={product.status === 'trashed' ? 'default' : 'warning'} />}
+                    {productView === 'trashed' && (totalPieces > 0 || Number(product.warrantyClaimedPieces) > 0) && (
+                      <Alert severity="warning" sx={{ mb: 1 }}>
+                        Permanent delete is locked. Available stock: {formatNum(totalPieces)} pcs; warranty-claimed: {formatNum(Number(product.warrantyClaimedPieces) || 0)} pcs. Restore it to sell or resolve the quantities first.
+                      </Alert>
+                    )}
                     {isLow && (
                       <Alert severity="warning" sx={{ mb: 1 }}>
                         Stock low: {formatNum(totalPieces)} pcs. {reorderLevel ? `Reorder level: ${formatNum(reorderLevel)}.` : ''}
@@ -364,13 +379,18 @@ const AdminProductList = () => {
                     <Typography variant="body2">Cost Per Carton: Rs. {formatNum(costPerCarton)}</Typography>
                     <Typography variant="body2">Selling Per Piece: Rs. {formatNum(sellingPerPiece)}</Typography>
                     <Typography variant="body2">
-                      Warranty:{' '}
+                      Warranty coverage:{' '}
                       {Number(product.warrantyMonths || 0) > 0
                         ? (Number(product.warrantyMonths) >= 12
                           ? `${(Number(product.warrantyMonths) / 12).toFixed(1).replace(/\\.0$/, '')} Year(s)`
                           : `${Number(product.warrantyMonths)} Month(s)`)
                         : 'No Warranty'}
                     </Typography>
+                    {(pendingWarrantyByProduct[String(product._id)] || pendingWarrantyByProduct[String(product.SKU || '').trim()]) > 0 && (
+                      <Typography variant="body2" color="warning.main" fontWeight={700}>
+                        Pending company warranty claim: {formatNum(pendingWarrantyByProduct[String(product._id)] || pendingWarrantyByProduct[String(product.SKU || '').trim()])} pcs
+                      </Typography>
+                    )}
                     {/* Selling Per Carton removed */}
 
                     {Number(product.warrantyClaimedPieces || 0) > 0 && (
@@ -392,21 +412,41 @@ const AdminProductList = () => {
                       </Typography>
                     </Box>
                     <Box sx={{ display: 'flex', gap: 1, mt: 2, justifyContent: 'flex-end' }}>
-                      <Tooltip title="View Product">
+                      {productView !== 'trashed' && <Tooltip title="View Product">
                         <IconButton color="primary" onClick={() => window.location.href = `/admin/product/${product._id}`} size="small">
                           <VisibilityIcon fontSize="small" />
                         </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Edit Product">
+                      </Tooltip>}
+                      {productView !== 'trashed' && <Tooltip title="Edit Product">
                         <IconButton color="primary" onClick={e => { e.stopPropagation(); handleEditClick(product); }} size="small">
                           <EditIcon fontSize="small" />
                         </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Delete Product">
-                        <IconButton color="error" onClick={e => { e.stopPropagation(); handleDelete(product._id); }} size="small">
+                      </Tooltip>}
+                      {productView === 'active' && <Tooltip title="Save as draft">
+                        <IconButton color="warning" onClick={e => { e.stopPropagation(); changeProductStatus(product, 'draft'); }} size="small">
+                          <ArchiveIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>}
+                      {productView === 'draft' && <Tooltip title="Move to active products">
+                        <IconButton color="success" onClick={e => { e.stopPropagation(); changeProductStatus(product, 'active'); }} size="small">
+                          <UnarchiveIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>}
+                      {productView !== 'trashed' && <Tooltip title="Move to Trash">
+                        <IconButton color="error" onClick={e => { e.stopPropagation(); changeProductStatus(product, 'trashed'); }} size="small">
                           <DeleteIcon fontSize="small" />
                         </IconButton>
-                      </Tooltip>
+                      </Tooltip>}
+                      {productView === 'trashed' && <Tooltip title="Restore product">
+                        <IconButton color="success" onClick={e => { e.stopPropagation(); changeProductStatus(product, 'active'); }} size="small">
+                          <UnarchiveIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>}
+                      {productView === 'trashed' && <Tooltip title={totalPieces > 0 || Number(product.warrantyClaimedPieces) > 0 ? 'Stock and warranty quantities must be zero before permanent deletion' : 'Permanently delete'}>
+                        <span><IconButton color="error" disabled={totalPieces > 0 || Number(product.warrantyClaimedPieces) > 0} onClick={e => { e.stopPropagation(); permanentlyDeleteProduct(product); }} size="small">
+                          <DeleteForeverIcon fontSize="small" />
+                        </IconButton></span>
+                      </Tooltip>}
                     </Box>
                   </CardContent>
                 </Card>
@@ -470,6 +510,9 @@ const AdminProductList = () => {
               <TextField label="Lose Pieces" name="losePieces" type="number" fullWidth margin="normal" value={form.losePieces || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
               <TextField label="Cost Per Piece" name="costPerPiece" type="number" fullWidth margin="normal" value={form.costPerPiece || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
               <TextField label="Selling Per Piece" name="sellingPerPiece" type="number" fullWidth margin="normal" value={form.sellingPerPiece || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: -0.5, mb: 1 }}>
+                Stock quantity or cost changes update the Inventory account. Selling price changes apply to future sales only.
+              </Typography>
               <TextField
                 label="Warranty (months)"
                 name="warrantyMonths"
@@ -484,7 +527,7 @@ const AdminProductList = () => {
               />
               <TextField label="SKU / Barcode" name="SKU" fullWidth margin="normal" value={form.SKU || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
               <TextField label="Warehouse Address" name="warehouseAddress" fullWidth margin="normal" value={form.warehouseAddress || ''} onChange={handleChange} variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
-              <TextField label="Warranty Claimed Pieces" name="warrantyClaimedPieces" type="number" fullWidth margin="normal" value={form.warrantyClaimedPieces || ''} onChange={handleChange} variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
+              <TextField label="Warranty Claimed Pieces" name="warrantyClaimedPieces" type="number" fullWidth margin="normal" value={form.warrantyClaimedPieces || ''} onChange={handleChange} helperText="When a vendor replacement is received, reduce this quantity to add the replacement stock and reverse the linked warranty expense." variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
               <Button variant="outlined" component="label" fullWidth sx={{ mt: 1, borderRadius: 2 }}>
                 Change Product Image
                 <input type="file" accept="image/*" hidden onChange={handleImageChange} />

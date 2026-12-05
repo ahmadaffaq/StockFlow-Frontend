@@ -29,15 +29,7 @@ const SellerHome = () => {
       setLoading(true);
       setError(null);
       try {
-        const token = localStorage.getItem('token');
-        if (!token) {
-          setError('Authentication token not found. Please log in again.');
-          setLoading(false);
-          return;
-        }
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        const res = await API.get(`/sales?sellerId=${payload.id}`, {
-          headers: { Authorization: `Bearer ${token}` },
+        const res = await API.get('/sales', {
         });
         setSales(Array.isArray(res.data) ? res.data : []);
       } catch (e) {

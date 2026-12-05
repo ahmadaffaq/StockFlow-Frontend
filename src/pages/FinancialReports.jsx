@@ -2,20 +2,24 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Box, Typography, Paper, Tabs, Tab, Grid, CircularProgress, Alert,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
-  Divider, Button
+  Divider, Button, TextField
 } from '@mui/material';
 import API from '../api/api';
 import BarChartIcon from '@mui/icons-material/BarChart';
 import PrintIcon from '@mui/icons-material/Print';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
+import jsPDF from 'jspdf';
+import 'jspdf-autotable';
 
 const FinancialReports = () => {
   const [tabValue, setTabValue] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [reportData, setReportData] = useState(null);
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
 
-  const fetchReport = useCallback(async (type) => {
+  const fetchReport = useCallback(async (type, fromDate, toDate) => {
     setLoading(true);
     setError(null);
     try {
@@ -24,7 +28,11 @@ const FinancialReports = () => {
       else if (type === 1) endpoint = '/accounting/profit-loss';
       else if (type === 2) endpoint = '/accounting/balance-sheet';
 
-      const res = await API.get(endpoint);
+      const params = new URLSearchParams();
+      if (type === 1 && fromDate) params.set('startDate', fromDate);
+      if (type === 1 && toDate) params.set('endDate', `${toDate}T23:59:59.999`);
+      const query = params.toString();
+      const res = await API.get(query ? `${endpoint}?${query}` : endpoint);
       setReportData(res.data);
     } catch (e) {
       setError(e.response?.data?.message || 'Failed to fetch report data');
@@ -34,17 +42,62 @@ const FinancialReports = () => {
   }, []);
 
   useEffect(() => {
-    fetchReport(tabValue);
-  }, [tabValue, fetchReport]);
+    fetchReport(tabValue, startDate, endDate);
+  }, [tabValue, startDate, endDate, fetchReport]);
 
   const handleTabChange = (event, newValue) => {
     setTabValue(newValue);
   };
 
+  const exportReportPdf = () => {
+    if (!reportData) return;
+    const doc = new jsPDF();
+    const title = ['Trial Balance', 'Profit and Loss', 'Balance Sheet'][tabValue];
+    doc.setFontSize(16);
+    doc.text(title, 14, 16);
+    doc.setFontSize(9);
+    doc.text(`Generated ${new Date().toLocaleString()}`, 14, 23);
+    if (tabValue === 0) {
+      const accounts = Array.isArray(reportData) ? reportData : reportData.accounts || [];
+      const body = accounts.map(account => {
+        const balance = Number(account.balance) || 0;
+        const normalDebit = ['Assets', 'Expenses'].includes(account.category);
+        return [account.code || '-', account.name || '-', account.category || '-',
+          (normalDebit ? Math.max(balance, 0) : Math.max(-balance, 0)).toFixed(2),
+          (normalDebit ? Math.max(-balance, 0) : Math.max(balance, 0)).toFixed(2)];
+      });
+      doc.autoTable({ startY: 30, head: [['Code', 'Account', 'Category', 'Debit', 'Credit']], body });
+    } else if (tabValue === 1) {
+      const body = [
+        ...(reportData.income || []).map(item => [item.name, 'Income', (Number(item.balance) || 0).toFixed(2)]),
+        ['Total Income', '', (Number(reportData.totalIncome) || 0).toFixed(2)],
+        ...(reportData.expenses || []).map(item => [item.name, 'Expense', (Number(item.balance) || 0).toFixed(2)]),
+        ['Total Expenses', '', (Number(reportData.totalExpenses) || 0).toFixed(2)],
+        ['Net Profit / Loss', '', (Number(reportData.netProfit) || 0).toFixed(2)],
+      ];
+      doc.autoTable({ startY: 30, head: [['Account', 'Type', 'Amount']], body });
+    } else {
+      const body = [
+        ...(reportData.assets || []).map(item => [item.name, 'Asset', (Number(item.balance) || 0).toFixed(2)]),
+        ...(reportData.liabilities || []).map(item => [item.name, 'Liability', (Number(item.balance) || 0).toFixed(2)]),
+        ...(reportData.equity || []).map(item => [item.name, 'Equity', (Number(item.balance) || 0).toFixed(2)]),
+      ];
+      doc.autoTable({ startY: 30, head: [['Account', 'Type', 'Balance']], body });
+      const y = (doc.lastAutoTable?.finalY || 35) + 8;
+      doc.text(`Assets: ${Number(reportData.totalAssets || 0).toFixed(2)} | Liabilities: ${Number(reportData.totalLiabilities || 0).toFixed(2)} | Equity & liabilities: ${(Number(reportData.totalEquity || 0) + Number(reportData.totalLiabilities || 0)).toFixed(2)}`, 14, y);
+    }
+    doc.save(`${title.toLowerCase().replaceAll(' ', '-')}.pdf`);
+  };
+
   const renderTrialBalance = () => {
     const accounts = Array.isArray(reportData) ? reportData : (reportData?.accounts || []);
-    const totalDebit = accounts.reduce((s, a) => s + (a.category === 'Assets' || a.category === 'Expenses' ? a.balance : 0), 0);
-    const totalCredit = accounts.reduce((s, a) => s + (a.category === 'Liabilities' || a.category === 'Equity' || a.category === 'Income' ? a.balance : 0), 0);
+    const totals = accounts.reduce((result, account) => {
+      const balance = Number(account.balance) || 0;
+      const normalDebit = ['Assets', 'Expenses'].includes(account.category);
+      result.debit += normalDebit ? Math.max(balance, 0) : Math.max(-balance, 0);
+      result.credit += normalDebit ? Math.max(-balance, 0) : Math.max(balance, 0);
+      return result;
+    }, { debit: 0, credit: 0 });
     
     return (
       <TableContainer component={Paper} elevation={2} sx={{ borderRadius: 2 }}>
@@ -58,19 +111,21 @@ const FinancialReports = () => {
           </TableHead>
           <TableBody>
             {accounts.map((acc, i) => {
-              const isDebit = acc.category === 'Assets' || acc.category === 'Expenses';
+              const balance = Number(acc.balance) || 0;
+              const normalDebit = ['Assets', 'Expenses'].includes(acc.category);
+              const isDebit = normalDebit ? balance >= 0 : balance < 0;
               return (
                 <TableRow key={i} hover>
                   <TableCell>{acc.name} ({acc.code})</TableCell>
-                  <TableCell align="right">{isDebit ? `Rs. ${acc.balance.toLocaleString()}` : '-'}</TableCell>
-                  <TableCell align="right">{!isDebit ? `Rs. ${acc.balance.toLocaleString()}` : '-'}</TableCell>
+                  <TableCell align="right">{isDebit ? `Rs. ${Math.abs(balance).toLocaleString()}` : '-'}</TableCell>
+                  <TableCell align="right">{!isDebit ? `Rs. ${Math.abs(balance).toLocaleString()}` : '-'}</TableCell>
                 </TableRow>
               );
             })}
             <TableRow sx={{ bgcolor: 'action.hover', fontWeight: 700 }}>
               <TableCell sx={{ fontWeight: 700 }}>TOTAL</TableCell>
-              <TableCell align="right" sx={{ fontWeight: 700 }}>Rs. {totalDebit.toLocaleString()}</TableCell>
-              <TableCell align="right" sx={{ fontWeight: 700 }}>Rs. {totalCredit.toLocaleString()}</TableCell>
+              <TableCell align="right" sx={{ fontWeight: 700 }}>Rs. {totals.debit.toLocaleString()}</TableCell>
+              <TableCell align="right" sx={{ fontWeight: 700 }}>Rs. {totals.credit.toLocaleString()}</TableCell>
             </TableRow>
           </TableBody>
         </Table>
@@ -81,7 +136,9 @@ const FinancialReports = () => {
   const renderProfitLoss = () => (
     <Paper elevation={2} sx={{ p: 4, borderRadius: 2 }}>
       <Typography variant="h5" align="center" gutterBottom sx={{ fontWeight: 700 }}>Profit & Loss Statement</Typography>
-      <Typography variant="body2" align="center" color="text.secondary" sx={{ mb: 4 }}>For the period ended {new Date().toLocaleDateString()}</Typography>
+      <Typography variant="body2" align="center" color="text.secondary" sx={{ mb: 4 }}>
+        {startDate || endDate ? `Period: ${startDate || 'beginning'} to ${endDate || 'today'}` : `For the period ended ${new Date().toLocaleDateString()}`}
+      </Typography>
       
       <Box sx={{ mb: 4 }}>
         <Typography variant="h6" color="primary" sx={{ fontWeight: 700, mb: 1 }}>Revenue / Income</Typography>
@@ -89,12 +146,12 @@ const FinancialReports = () => {
         {(reportData?.income || []).map((item, i) => (
           <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1 }}>
             <Typography>{item.name}</Typography>
-            <Typography>Rs. {item.balance.toLocaleString()}</Typography>
+            <Typography>Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
           </Box>
         ))}
         <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 1, fontWeight: 700, borderTop: '1px solid #eee' }}>
           <Typography sx={{ fontWeight: 700 }}>Total Revenue</Typography>
-          <Typography sx={{ fontWeight: 700 }}>Rs. {(reportData?.totalIncome || 0).toLocaleString()}</Typography>
+          <Typography sx={{ fontWeight: 700 }}>Rs. {(Number(reportData?.totalIncome) || 0).toLocaleString()}</Typography>
         </Box>
       </Box>
 
@@ -104,12 +161,12 @@ const FinancialReports = () => {
         {(reportData?.expenses || []).map((item, i) => (
           <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1 }}>
             <Typography>{item.name}</Typography>
-            <Typography>Rs. {item.balance.toLocaleString()}</Typography>
+            <Typography>Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
           </Box>
         ))}
         <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 1, fontWeight: 700, borderTop: '1px solid #eee' }}>
           <Typography sx={{ fontWeight: 700 }}>Total Expenses</Typography>
-          <Typography sx={{ fontWeight: 700 }}>Rs. {(reportData?.totalExpenses || 0).toLocaleString()}</Typography>
+          <Typography sx={{ fontWeight: 700 }}>Rs. {(Number(reportData?.totalExpenses) || 0).toLocaleString()}</Typography>
         </Box>
       </Box>
 
@@ -128,12 +185,12 @@ const FinancialReports = () => {
           {(reportData?.assets || []).map((item, i) => (
             <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1, borderBottom: '1px solid #f0f0f0' }}>
               <Typography variant="body2">{item.name}</Typography>
-              <Typography variant="body2">Rs. {item.balance.toLocaleString()}</Typography>
+              <Typography variant="body2">Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
             </Box>
           ))}
           <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 2, fontWeight: 700 }}>
             <Typography sx={{ fontWeight: 700 }}>Total Assets</Typography>
-            <Typography sx={{ fontWeight: 700 }}>Rs. {reportData?.totalAssets?.toLocaleString()}</Typography>
+            <Typography sx={{ fontWeight: 700 }}>Rs. {(Number(reportData?.totalAssets) || 0).toLocaleString()}</Typography>
           </Box>
         </Paper>
       </Grid>
@@ -143,12 +200,12 @@ const FinancialReports = () => {
           {(reportData?.liabilities || []).map((item, i) => (
             <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1, borderBottom: '1px solid #f0f0f0' }}>
               <Typography variant="body2">{item.name}</Typography>
-              <Typography variant="body2">Rs. {item.balance.toLocaleString()}</Typography>
+              <Typography variant="body2">Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
             </Box>
           ))}
           <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 2, fontWeight: 700 }}>
             <Typography sx={{ fontWeight: 700 }}>Total Liabilities</Typography>
-            <Typography sx={{ fontWeight: 700 }}>Rs. {reportData?.totalLiabilities?.toLocaleString()}</Typography>
+            <Typography sx={{ fontWeight: 700 }}>Rs. {(Number(reportData?.totalLiabilities) || 0).toLocaleString()}</Typography>
           </Box>
         </Paper>
         <Paper elevation={2} sx={{ p: 3, borderRadius: 2 }}>
@@ -156,12 +213,12 @@ const FinancialReports = () => {
           {(reportData?.equity || []).map((item, i) => (
             <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1, borderBottom: '1px solid #f0f0f0' }}>
               <Typography variant="body2">{item.name}</Typography>
-              <Typography variant="body2">Rs. {item.balance.toLocaleString()}</Typography>
+              <Typography variant="body2">Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
             </Box>
           ))}
           <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 2, fontWeight: 700 }}>
             <Typography sx={{ fontWeight: 700 }}>Total Equity & Liabilities</Typography>
-            <Typography sx={{ fontWeight: 700 }}>Rs. {((reportData?.totalEquity || 0) + (reportData?.totalLiabilities || 0)).toLocaleString()}</Typography>
+            <Typography sx={{ fontWeight: 700 }}>Rs. {((Number(reportData?.totalEquity) || 0) + (Number(reportData?.totalLiabilities) || 0)).toLocaleString()}</Typography>
           </Box>
         </Paper>
       </Grid>
@@ -177,9 +234,13 @@ const FinancialReports = () => {
           </Typography>
           <Typography variant="body2" color="text.secondary">Trial Balance, Profit & Loss, and Balance Sheet</Typography>
         </Box>
-        <Box sx={{ display: 'flex', gap: 1 }}>
-          <Button variant="outlined" startIcon={<PrintIcon />}>Print</Button>
-          <Button variant="outlined" startIcon={<FileDownloadIcon />}>Export PDF</Button>
+        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+          {tabValue === 1 && <>
+            <TextField type="date" size="small" label="From" value={startDate} onChange={event => setStartDate(event.target.value)} InputLabelProps={{ shrink: true }} />
+            <TextField type="date" size="small" label="To" value={endDate} onChange={event => setEndDate(event.target.value)} InputLabelProps={{ shrink: true }} />
+          </>}
+          <Button variant="outlined" startIcon={<PrintIcon />} onClick={() => window.print()}>Print</Button>
+          <Button variant="outlined" startIcon={<FileDownloadIcon />} onClick={exportReportPdf} disabled={!reportData}>Export PDF</Button>
         </Box>
       </Box>
 
@@ -202,6 +263,9 @@ const FinancialReports = () => {
           {tabValue === 2 && renderBalanceSheet()}
         </Box>
       )}
+      {!loading && !error && tabValue === 2 && reportData && <Alert severity={reportData.isBalanced ? 'success' : 'warning'} sx={{ mt: 2 }}>
+        {reportData.isBalanced ? 'Balance sheet balances.' : 'Balance sheet does not balance. Review journal entries and account balances.'}
+      </Alert>}
     </Box>
   );
 };

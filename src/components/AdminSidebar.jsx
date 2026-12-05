@@ -24,6 +24,7 @@ import HistoryIcon from '@mui/icons-material/History';
 import BarChartIcon from '@mui/icons-material/BarChart';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import BookIcon from '@mui/icons-material/Book';
+import BusinessIcon from '@mui/icons-material/Business';
 
 const drawerWidth = 220;
 const closedWidth = 60;
@@ -251,7 +252,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
     <ListItem disablePadding>
           <ListItemButton onClick={handleSellerToggle}>
             <ListItemIcon sx={iconTextStyle}><PeopleIcon /></ListItemIcon>
-            <ListItemText primary="Seller" sx={{ display: showLabels ? 'block' : 'none' }} />
+            <ListItemText primary="Staff" sx={{ display: showLabels ? 'block' : 'none' }} />
             {sidebarOpen && (openSeller ? <ExpandLess /> : <ExpandMore />)}
           </ListItemButton>
         </ListItem>
@@ -270,7 +271,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
                 }}
               >
                 <ListItemIcon sx={iconTextStyle}><PersonAddIcon /></ListItemIcon>
-                <ListItemText primary="Create Seller" sx={{ display: showLabels ? 'block' : 'none' }} />
+                <ListItemText primary="Create Staff" sx={{ display: showLabels ? 'block' : 'none' }} />
               </ListItemButton>
             </ListItem>
             <ListItem disablePadding>
@@ -285,7 +286,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
                 }}
               >
                 <ListItemIcon sx={iconTextStyle}><PeopleIcon /></ListItemIcon>
-                <ListItemText primary="Seller List" sx={{ display: showLabels ? 'block' : 'none' }} />
+                <ListItemText primary="Staff List" sx={{ display: showLabels ? 'block' : 'none' }} />
               </ListItemButton>
             </ListItem>
             <ListItem disablePadding>
@@ -479,6 +480,23 @@ const AdminSidebar = ({ user, handleLogout }) => {
             </ListItem>
           </List>
         </Collapse>
+
+        <Tooltip title={!sidebarOpen ? "Business Profile" : ""} placement="right">
+          <ListItem disablePadding>
+            <ListItemButton component={Link} {...linkProps} to="/admin/business/profile" selected={isActive('/admin/business/profile')} sx={{ ...activeSx, ...hoverSx }}>
+              <ListItemIcon sx={iconTextStyle}><BusinessIcon /></ListItemIcon>
+              <ListItemText primary="Business Profile" sx={{ display: showLabels ? 'block' : 'none' }} />
+            </ListItemButton>
+          </ListItem>
+        </Tooltip>
+        <Tooltip title={!sidebarOpen ? "Audit History" : ""} placement="right">
+          <ListItem disablePadding>
+            <ListItemButton component={Link} {...linkProps} to="/admin/business/audit-logs" selected={isActive('/admin/business/audit-logs')} sx={{ ...activeSx, ...hoverSx }}>
+              <ListItemIcon sx={iconTextStyle}><HistoryIcon /></ListItemIcon>
+              <ListItemText primary="Audit History" sx={{ display: showLabels ? 'block' : 'none' }} />
+            </ListItemButton>
+          </ListItem>
+        </Tooltip>
 
         {/* Sales Report Section */}
   <Tooltip title={!sidebarOpen ? "Sales Report" : ""} placement="right">

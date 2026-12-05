@@ -149,7 +149,7 @@ const uploadFile = async (file) => {
     const response = await fetch(`${apiRoot}/upload`, {
       method: 'POST',
       body: formData,
-      headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+      credentials: 'include',
     });
     if (!response.ok) throw new Error('Upload failed');
     const data = await response.json();
@@ -166,6 +166,13 @@ const generateSKU = (name = '') => {
   const timestamp = Date.now().toString().slice(-6);
   return `${prefix}-${randomPart}-${timestamp}`;
 };
+
+const getVendorName = (vendor) => {
+  if (typeof vendor === 'string') return vendor.trim();
+  return String(vendor?.companyName || vendor?.vendorName || vendor?.name || '').trim();
+};
+
+const normalizeVendorName = (vendor) => getVendorName(vendor).toLocaleLowerCase();
 
 // ─── Add Product Dialog Component ─────────────────────────────────────────────
 
@@ -206,33 +213,31 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
     if (!open) return;
     const fetchData = async () => {
       try {
-        const token = localStorage.getItem('token');
-        
         // Fetch vendors
-        const vendorsRes = await API.get('/vendors', { 
-          headers: { Authorization: `Bearer ${token}` } 
+        const vendorsRes = await API.get('/vendors', {
+
         });
         setVendors(vendorsRes.data);
-        
+
         // Fetch products to get existing categories
         const productsRes = await API.get('/products', {
-          headers: { Authorization: `Bearer ${token}` }
+
         });
         const productCategories = Array.from(new Set(productsRes.data.map(p => p.category).filter(Boolean)));
-        
+
         // Get saved categories from localStorage
         const savedCategories = localStorage.getItem('productCategories');
         const userAddedCategories = savedCategories ? JSON.parse(savedCategories) : [];
-        
+
         // Combine all categories and remove duplicates
         const allCategories = Array.from(new Set([
           ...DEFAULT_CATEGORIES,
           ...productCategories,
           ...userAddedCategories
         ]));
-        
+
         setCategories(allCategories);
-        
+
       } catch (err) {
         console.error('Error fetching data:', err);
         setVendors([]);
@@ -252,14 +257,12 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
   const handleImageUpload = async () => {
     if (!imageFile) return;
     setUploading(true);
-    const token = localStorage.getItem('token');
     const formData = new FormData();
     formData.append('image', imageFile);
     try {
       const res = await API.post('/upload', formData, {
         headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data',
+'Content-Type': 'multipart/form-data',
         },
       });
       setProductForm((prev) => ({ ...prev, image: res.data.url }));
@@ -288,7 +291,6 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
       return;
     }
     try {
-      const token = localStorage.getItem('token');
       // Saved with zero stock — quantity will be updated when PO order status becomes Received
       const cartonQty = 0;
       const losePieces = 0;
@@ -330,7 +332,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
           warrantyMonths: Number(productForm.warrantyMonths) || 12,
           warehouseAddress: productForm.warehouseAddress,
         },
-        { headers: { Authorization: `Bearer ${token}` } }
+        {  }
       );
 
       const createdProduct = res.data;
@@ -812,7 +814,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
 const AdminPurchaseOrder = () => {
   const { darkMode } = useDarkMode();
   const dispatch = useDispatch();
-  const products = useSelector((state) => state.products.items);
+  const products = useSelector((state) => Array.isArray(state.products.items) ? state.products.items : []);
   const theme = useTheme();
   const isSm = useMediaQuery(theme.breakpoints.down('sm'));
   const isMd = useMediaQuery(theme.breakpoints.down('md'));
@@ -830,12 +832,11 @@ const AdminPurchaseOrder = () => {
   // ─── Effects ───────────────────────────────────────────────────────────────
 
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    API.get('/vendors', { headers: { Authorization: `Bearer ${token}` } })
+    API.get('/vendors', {  })
       .then((res) => setVendors(res.data))
       .catch(() => setVendors([]));
 
-    API.get('/purchase-orders', { headers: { Authorization: `Bearer ${token}` } })
+    API.get('/purchase-orders', {  })
       .then((res) => {
         const uniqueContactsMap = new Map();
         res.data.forEach(po => {
@@ -859,8 +860,15 @@ const AdminPurchaseOrder = () => {
 
   // ─── Derived State ─────────────────────────────────────────────────────────
 
+  const selectedVendorKey = normalizeVendorName(form.vendorName);
   const filteredProducts = form.vendorName
-    ? products.filter((p) => p.vendor === form.vendorName)
+    ? products.filter((product) => {
+        const productVendorKey = normalizeVendorName(product.vendorName || product.vendor);
+        const productVendorId = product.vendorId || product.vendor?._id || product.vendor?.id;
+        const sameVendorId = productVendorId && form.vendorId
+          && String(productVendorId) === String(form.vendorId);
+        return Boolean(selectedVendorKey && productVendorKey === selectedVendorKey) || Boolean(sameVendorId);
+      })
     : products;
 
   // ─── Calculations ──────────────────────────────────────────────────────────
@@ -884,26 +892,34 @@ const AdminPurchaseOrder = () => {
     return 0;
   };
 
+  const getTotalPaidAmount = () => getPaidAmount() + (Number(form.finalPayment) || 0);
+
   const getRemainingPayment = () => {
     const { grandTotal } = calculateTotals();
-    const paid = getPaidAmount();
-    const finalPayment = Number(form.finalPayment) || 0;
-    return Math.max(grandTotal - (paid + finalPayment), 0);
+    return Math.max(grandTotal - getTotalPaidAmount(), 0);
   };
 
   const getPOStatus = () => {
     const { grandTotal } = calculateTotals();
-    const paid = getPaidAmount();
+    const paid = getTotalPaidAmount();
     if (paid >= grandTotal && grandTotal > 0) return 'Paid';
     return form.orderStatus;
   };
 
-  // Helper function to check if payments are insufficient
   const arePaymentsInsufficient = () => {
     const { grandTotal } = calculateTotals();
     if (!grandTotal) return false;
-    const cashPaid = Number(form.cashPaid) || 0;
-    return cashPaid < grandTotal;
+    return getTotalPaidAmount() < grandTotal;
+  };
+
+  const getPaymentOverage = () => Math.max(getTotalPaidAmount() - calculateTotals().grandTotal, 0);
+  const remainingPaymentSx = {
+    '& .MuiOutlinedInput-root': {
+      color: arePaymentsInsufficient() ? 'error.main' : 'text.primary',
+      fontWeight: arePaymentsInsufficient() ? 'bold' : 'normal',
+      '& fieldset': { borderColor: arePaymentsInsufficient() ? 'error.main' : undefined },
+    },
+    '& .MuiInputLabel-root': { color: arePaymentsInsufficient() ? 'error.main' : undefined },
   };
 
   // Item section styles
@@ -941,12 +957,13 @@ const AdminPurchaseOrder = () => {
     }
 
     if (name === 'vendorName') {
-      const selectedVendor = vendors.find((v) => v.vendorName === value);
+      const selectedVendor = vendors.find((v) => getVendorName(v) === value);
       if (selectedVendor) {
+        const vendorName = getVendorName(selectedVendor);
         setForm({
           ...form,
           vendorId: selectedVendor._id,
-          vendorName: selectedVendor.vendorName,
+          vendorName,
           vendorAddress: selectedVendor.address?.street || '',
           vendorPhone: selectedVendor.phone || '',
           vendorEmail: selectedVendor.email || '',
@@ -1228,7 +1245,7 @@ const AdminPurchaseOrder = () => {
         <TextField label="Final Payment Date & Time" name="finalPaymentDateTime" value={form.finalPaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth InputLabelProps={{ shrink: true }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
-        <TextField label="Remaining Payment" value={getRemainingPayment()} fullWidth InputProps={{ readOnly: true }} />
+        <TextField label="Remaining Payment" value={getRemainingPayment()} fullWidth InputProps={{ readOnly: true }} sx={remainingPaymentSx} />
       </Grid>
     </>
   );
@@ -1248,7 +1265,7 @@ const AdminPurchaseOrder = () => {
         <TextField label="Final Payment Date & Time" name="finalPaymentDateTime" value={form.finalPaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth InputLabelProps={{ shrink: true }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
-        <TextField label="Remaining Payment" value={getRemainingPayment()} fullWidth InputProps={{ readOnly: true }} />
+        <TextField label="Remaining Payment" value={getRemainingPayment()} fullWidth InputProps={{ readOnly: true }} sx={remainingPaymentSx} />
       </Grid>
     </>
   );
@@ -1310,9 +1327,10 @@ const AdminPurchaseOrder = () => {
                   <FormControl fullWidth required>
                     <InputLabel>Vendor</InputLabel>
                     <Select name="vendorName" value={form.vendorName} label="Vendor" onChange={handleChange}>
-                      {vendors.map((v) => (
-                        <MenuItem key={v._id} value={v.vendorName}>{v.vendorName}</MenuItem>
-                      ))}
+                      {vendors.map((v) => {
+                        const vendorName = getVendorName(v);
+                        return <MenuItem key={v._id || vendorName} value={vendorName}>{vendorName}</MenuItem>;
+                      })}
                     </Select>
                   </FormControl>
                 </Grid>
@@ -1604,40 +1622,47 @@ const AdminPurchaseOrder = () => {
 
                 {form.paymentTerms === 'Advance Payment' && renderAdvancePaymentFields()}
                 {form.paymentTerms === 'Partial Payment' && renderPartialPaymentFields()}
+                {getPaymentOverage() > 0 && ['Advance Payment', 'Partial Payment', 'Cash Payment'].includes(form.paymentTerms) && (
+                  <Grid item xs={12}>
+                    <Alert severity="warning" sx={{ py: 0.25 }}>
+                      Payments exceed the purchase order total by Rs. {getPaymentOverage().toFixed(2)}.
+                    </Alert>
+                  </Grid>
+                )}
 
                 {form.paymentTerms === 'Cash Payment' && (
                   <>
                     <Grid item xs={12} sm={6} md={3}>
-                      <TextField 
-                        label="Cash Paid" 
-                        name="cashPaid" 
-                        value={form.cashPaid} 
-                        onChange={handleChange} 
-                        type="number" 
-                        fullWidth 
-                        required 
-                        inputProps={{ 
-                          min: 0, 
-                          sx: { 
-                            '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, 
+                      <TextField
+                        label="Cash Paid"
+                        name="cashPaid"
+                        value={form.cashPaid}
+                        onChange={handleChange}
+                        type="number"
+                        fullWidth
+                        required
+                        inputProps={{
+                          min: 0,
+                          sx: {
+                            '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' },
                             '&[type=number]': { MozAppearance: 'textfield' },
-                            color: arePaymentsInsufficient() && form.cashPaid ? 'error.main' : undefined,
-                          } 
-                        }} 
+                          color: arePaymentsInsufficient() ? 'error.main' : undefined,
+                          }
+                        }}
                         sx={{
                           '& .MuiOutlinedInput-root': {
                             '& fieldset': {
-                              borderColor: arePaymentsInsufficient() && form.cashPaid ? 'error.main' : undefined,
+                              borderColor: arePaymentsInsufficient() ? 'error.main' : undefined,
                             },
                             '&:hover fieldset': {
-                              borderColor: arePaymentsInsufficient() && form.cashPaid ? 'error.main' : undefined,
+                              borderColor: arePaymentsInsufficient() ? 'error.main' : undefined,
                             },
                             '&.Mui-focused fieldset': {
-                              borderColor: arePaymentsInsufficient() && form.cashPaid ? 'error.main' : undefined,
+                              borderColor: arePaymentsInsufficient() ? 'error.main' : undefined,
                             },
                           },
                           '& .MuiInputLabel-root': {
-                            color: arePaymentsInsufficient() && form.cashPaid ? 'error.main' : undefined,
+                            color: arePaymentsInsufficient() ? 'error.main' : undefined,
                           },
                         }}
                       />
@@ -1646,11 +1671,11 @@ const AdminPurchaseOrder = () => {
                       <TextField label="Cash Payment Date & Time" name="cashPaymentDateTime" value={form.cashPaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth InputLabelProps={{ shrink: true }} />
                     </Grid>
                     <Grid item xs={12} sm={6} md={3}>
-                      <TextField 
-                        label="Remaining Payment" 
-                        value={getRemainingPayment()} 
-                        fullWidth 
-                        InputProps={{ 
+                      <TextField
+                        label="Remaining Payment"
+                        value={getRemainingPayment()}
+                        fullWidth
+                        InputProps={{
                           readOnly: true,
                           sx: {
                             color: arePaymentsInsufficient() ? 'error.main' : 'text.primary',

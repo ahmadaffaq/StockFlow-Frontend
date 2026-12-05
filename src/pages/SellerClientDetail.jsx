@@ -68,47 +68,19 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
 
   // products list from store (for warranty lookups)
   const products = useSelector(state => (state?.products?.items) ?? []);
+  const authUser = useSelector(state => state.auth.user);
 
-  // Fallback: if still missing, try to read logged-in user from localStorage
+  // Fallback to the cookie-authenticated Redux user when no seller ID is passed.
   let usedFallbackUser = false;
   if (!sellerId) {
-    const stored = localStorage.getItem('user');
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored);
-        const candidate = parsed?._id || parsed?.id || null;
-        if (candidate) {
-          sellerId = String(candidate);
-          usedFallbackUser = true;
-        }
-      } catch (e) {
-        // ignore parse errors
-      }
+    const candidate = authUser?._id || authUser?.id;
+    if (candidate) {
+      sellerId = String(candidate);
+      usedFallbackUser = true;
     }
   }
 
-  // If still missing, try to decode JWT token payload to get user id
-  let usedFallbackToken = false;
-  let tokenUserId = null;
-  if (!sellerId) {
-    const token = localStorage.getItem('token');
-    if (token) {
-      try {
-        const payload = token.split('.')[1];
-        if (payload) {
-          // atob may not be available in all envs; use global atob if present
-          const decoded = JSON.parse(window.atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-          tokenUserId = decoded?.id || decoded?._id || null;
-          if (tokenUserId) {
-            sellerId = String(tokenUserId);
-            usedFallbackToken = true;
-          }
-        }
-      } catch (e) {
-        // ignore token parse errors
-      }
-    }
-  }
+  const usedFallbackToken = false;
 
   const [customers, setCustomers] = useState([]);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
@@ -148,25 +120,6 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
     String(sellerId) !== 'null'
   );
 
-  // Debug logging (also output JSON-stringified details so copy/paste shows values)
-  useEffect(() => {
-    const details = {
-      sellerId,
-      routeSellerId,
-      propSellerId,
-      isValidSellerId,
-      sellerIdType: typeof sellerId,
-      sellerIdString: String(sellerId),
-      sellerIdLength: String(sellerId).length,
-    };
-    console.log('SellerClientDetail component mounted/updated:', details);
-    try {
-      console.log('SellerClientDetail (stringified):', JSON.stringify(details));
-    } catch (e) {
-      console.warn('SellerClientDetail: stringify failed', e);
-    }
-  }, [sellerId, routeSellerId, propSellerId, isValidSellerId]);
-
   // Fetch customers on component mount or sellerId change
   const fetchCustomers = useCallback(async () => {
     if (!isValidSellerId) {
@@ -179,17 +132,9 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
     setLoadingCustomers(true);
     setError(null);
     try {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        setError('Authentication token not found. Please log in again.');
-        setCustomers([]);
-        return;
-      }
-
       try {
         // Try to fetch from sales endpoint and extract unique customers
         const res = await API.get(`/sales?sellerId=${sellerId}`, {
-          headers: { Authorization: `Bearer ${token}` },
         });
         const allSales = Array.isArray(res.data) ? res.data : [];
         // Ensure we only include sales that belong to the specified seller (defensive filter)
@@ -240,12 +185,6 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
       setLoadingInvoices(true);
       setError(null);
       try {
-        const token = localStorage.getItem('token');
-        if (!token) {
-          setError('Authentication token not found. Please log in again.');
-          return;
-        }
-
         // Always fetch all invoices for this seller and apply filters client-side.
         // Server-side `customerName` or contact filters are unreliable when data is inconsistent, so we omit them.
         const s = startDate ? `&start=${startDate}` : '';
@@ -253,7 +192,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
         const iq = invQuery ? `&invoice=${encodeURIComponent(invQuery)}` : '';
         const res = await API.get(
           `/sales?sellerId=${sellerId}${s}${e}${iq}`,
-          { headers: { Authorization: `Bearer ${token}` } }
+          {  }
         );
         const allInvoices = Array.isArray(res.data) ? res.data : [];
         // Defensive client-side filter: only keep invoices for this seller
@@ -374,9 +313,8 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
     let formalPayments = [];
     if (resolvedId && /^[0-9a-fA-F]{24}$/.test(resolvedId)) {
       try {
-        const token = localStorage.getItem('token');
         const res = await API.get(`/customers/ledger/${resolvedId}`, {
-          headers: { Authorization: `Bearer ${token}` }
+
         });
         const ledgerEntries = Array.isArray(res.data) ? res.data : [];
         // Filter only payment entries
@@ -527,11 +465,10 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
     if (!confirmDelete) return;
 
     try {
-      const token = localStorage.getItem('token');
       const nameEnc = encodeURIComponent(selectedCustomer.name);
       const contactEnc = selectedCustomer.contact ? encodeURIComponent(selectedCustomer.contact) : '';
       await API.delete(`/customers/delete-client?name=${nameEnc}&contact=${contactEnc}`, {
-        headers: { Authorization: `Bearer ${token}` }
+
       });
       alert('Customer and all related data deleted successfully!');
       setSelectedCustomer(null);
@@ -2397,7 +2334,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                       <Typography variant="h6" sx={{ color: darkMode ? '#fff' : '#333', fontWeight: 600, mb: 2, textAlign: 'left' }}>
                         Invoice Summary
                       </Typography>
-                      
+
                       <Grid container spacing={2} sx={{ mb: 3 }}>
                         <Grid item xs={12} sm={4}>
                           <Paper elevation={1} sx={{ p: 2, borderRadius: 2, textAlign: 'center', bgcolor: darkMode ? '#1a237e' : '#e8eaf6' }}>

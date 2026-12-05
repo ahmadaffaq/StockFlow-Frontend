@@ -34,14 +34,7 @@ const AdminHome = () => {
       setLoading(true);
       setError(null);
       try {
-        const token = localStorage.getItem('token');
-        if (!token) {
-          setError('Authentication token not found. Please log in again.');
-          setLoading(false);
-          return;
-        }
-
-        const headers = { Authorization: `Bearer ${token}` };
+        const headers = {};
         const [salesRes, productsRes, sellersRes] = await Promise.all([
           API.get('/sales', { headers }),
           API.get('/products', { headers }),

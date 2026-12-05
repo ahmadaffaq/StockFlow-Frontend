@@ -1,44 +1,56 @@
-import HomePage from './pages/HomePage';
-import React, { useEffect } from 'react';
+import React, { lazy, Suspense, useEffect } from 'react';
 import { Provider, useDispatch, useSelector } from 'react-redux';
 import store from './redux/store';
-import { CssBaseline, Box } from '@mui/material';
+import { CssBaseline, Box, CircularProgress } from '@mui/material';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
-import { Routes, Route, useNavigate, useParams } from 'react-router-dom';
+import { Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { fetchProducts } from './redux/productsSlice';
-import { logoutUser, selectUser, selectIsAdmin, selectIsSeller } from './redux/authSlice';
-import AdminDashboard from './pages/AdminDashboard';
-import SellerDashboard from './pages/SellerDashboard';
-import AdminHome from './pages/AdminHome';
-import SellerHome from './pages/SellerHome';
-import Login from './pages/Login';
+import { logoutUser, restoreSession, selectUser, selectIsAdmin, selectIsSeller, selectIsAuthenticated, selectAuthStatus } from './redux/authSlice';
 import Header from './components/Header';
 import './App.css';
-import AddProduct from './pages/AddProduct';
-import AdminProductList from './pages/AdminProductList';
-import AdminProductProfile from './pages/AdminProductProfile';
-import AdminPurchaseOrder from './pages/AdminPurchaseOrder';
-import AdminPurchaseReport from './pages/AdminPurchaseReport';
-import AdminSellerClients from './pages/AdminSellerClients';
-import VendorForm from './pages/VendorForm';
-import ViewVendors from './pages/ViewVendors';
-import AdminSellers from './pages/AdminSellers';
-import CreateSeller from './pages/CreateSeller';
-import SellerProductList from './pages/SellerProductList';
-import SellerSaleEntry from './pages/SellerSaleEntry';
-import SellerSalesReport from './pages/SellerSalesReport';
-import SellerRefunds from './pages/SellerRefunds';
-import SellerInvoiceGenerator from './pages/SellerInvoiceGenerator';
-import SellerClientDetail from './pages/SellerClientDetail';
-import AdminSalesReport from './pages/AdminSalesReport';
-import AdminRefunds from './pages/AdminRefunds';
-import CustomerLedger from './pages/CustomerLedger';
-import CustomerStatement from './pages/CustomerStatement';
-import OutstandingBalances from './pages/OutstandingBalances';
-import ChartOfAccounts from './pages/ChartOfAccounts';
-import JournalEntries from './pages/JournalEntries';
-import FinancialReports from './pages/FinancialReports';
 import { DarkModeProvider, useDarkMode } from './context/DarkModeContext';
+import { hasStaffPermission } from './utils/staffPermissions';
+import API from './api/api';
+
+const HomePage = lazy(() => import('./pages/HomePage'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const SellerDashboard = lazy(() => import('./pages/SellerDashboard'));
+const AdminHome = lazy(() => import('./pages/AdminHome'));
+const SellerHome = lazy(() => import('./pages/SellerHome'));
+const Login = lazy(() => import('./pages/Login'));
+const CustomerLedger = lazy(() => import('./pages/CustomerLedger'));
+
+function StaffPermissionRoute({ user, module, action = 'read', anyOf = [], children }) {
+  const allowed = hasStaffPermission(user, module, action) || anyOf.some(([otherModule, otherAction]) => hasStaffPermission(user, otherModule, otherAction));
+  return allowed ? children : <Navigate to="/seller" replace />;
+}
+const Signup = lazy(() => import('./pages/Signup'));
+const PasswordReset = lazy(() => import('./pages/PasswordReset'));
+const BusinessProfile = lazy(() => import('./pages/BusinessProfile'));
+const BusinessAuditLogs = lazy(() => import('./pages/BusinessAuditLogs'));
+const AddProduct = lazy(() => import('./pages/AddProduct'));
+const AdminProductList = lazy(() => import('./pages/AdminProductList'));
+const AdminProductProfile = lazy(() => import('./pages/AdminProductProfile'));
+const AdminPurchaseOrder = lazy(() => import('./pages/AdminPurchaseOrder'));
+const AdminPurchaseReport = lazy(() => import('./pages/AdminPurchaseReport'));
+const AdminSellerClients = lazy(() => import('./pages/AdminSellerClients'));
+const VendorForm = lazy(() => import('./pages/VendorForm'));
+const ViewVendors = lazy(() => import('./pages/ViewVendors'));
+const AdminSellers = lazy(() => import('./pages/AdminSellers'));
+const CreateSeller = lazy(() => import('./pages/CreateSeller'));
+const SellerProductList = lazy(() => import('./pages/SellerProductList'));
+const SellerSaleEntry = lazy(() => import('./pages/SellerSaleEntry'));
+const SellerSalesReport = lazy(() => import('./pages/SellerSalesReport'));
+const SellerRefunds = lazy(() => import('./pages/SellerRefunds'));
+const SellerInvoiceGenerator = lazy(() => import('./pages/SellerInvoiceGenerator'));
+const SellerClientDetail = lazy(() => import('./pages/SellerClientDetail'));
+const AdminSalesReport = lazy(() => import('./pages/AdminSalesReport'));
+const AdminRefunds = lazy(() => import('./pages/AdminRefunds'));
+const CustomerStatement = lazy(() => import('./pages/CustomerStatement'));
+const OutstandingBalances = lazy(() => import('./pages/OutstandingBalances'));
+const ChartOfAccounts = lazy(() => import('./pages/ChartOfAccounts'));
+const JournalEntries = lazy(() => import('./pages/JournalEntries'));
+const FinancialReports = lazy(() => import('./pages/FinancialReports'));
 
 function AppContent() {
   const { darkMode, setDarkMode } = useDarkMode();
@@ -46,14 +58,8 @@ function AppContent() {
   const user = useSelector(selectUser);
   const isAdmin = useSelector(selectIsAdmin);
   const isSeller = useSelector(selectIsSeller);
-  
-  // Redux verification - log state on mount
-  useEffect(() => {
-    console.log('🔍 Redux Toolkit Verification:');
-    console.log('✅ Redux store is connected');
-    console.log('📊 Current auth state:', { user, isAdmin, isSeller });
-    console.log('🔧 Redux DevTools available:', process.env.NODE_ENV !== 'production');
-  }, [user, isAdmin, isSeller]);
+  const isAuthenticated = useSelector(selectIsAuthenticated);
+  const authStatus = useSelector(selectAuthStatus);
 
   const theme = createTheme({
     palette: {
@@ -75,24 +81,48 @@ function AppContent() {
     navigate('/login');
   };
 
-  // Load products from Redux on app startup
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      dispatch(fetchProducts()).catch(e => {
-        console.error('Failed to load products:', e);
-      });
-    }
+    dispatch(restoreSession());
   }, [dispatch]);
+
+  useEffect(() => {
+    if (isAuthenticated) dispatch(fetchProducts()).catch(e => console.error('Failed to load products:', e));
+  }, [dispatch, isAuthenticated]);
+
+  useEffect(() => {
+    const tenantId = user?.tenantId || user?.businessId || user?.organizationId;
+    if (!isAuthenticated || !tenantId) return;
+    let active = true;
+    API.get('/business/profile').then((response) => {
+      if (!active) return;
+      const profile = response.data?.profile || response.data?.businessProfile || response.data?.business || response.data;
+      try {
+        localStorage.setItem(`stockflow:business-profile:${tenantId}`, JSON.stringify({ profile }));
+      } catch (error) { /* invoice generation can still use details stored on a sale */ }
+    }).catch(() => { /* profile settings are optional for the app to run */ });
+    return () => { active = false; };
+  }, [isAuthenticated, user?.tenantId, user?.businessId, user?.organizationId]);
 
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <Box sx={{ width: '100%', p: { xs: 1, md: 2 } }}>
         <Header darkMode={darkMode} setDarkMode={setDarkMode} user={user} handleLogout={handleLogout} />
-        <Routes>
+        <Suspense
+          fallback={
+            <Box sx={{ display: 'grid', placeItems: 'center', minHeight: '50vh' }}>
+              <CircularProgress aria-label="Loading page" />
+            </Box>
+          }
+        >
+          {authStatus === 'checking' ? (
+            <Box sx={{ display: 'grid', placeItems: 'center', minHeight: '50vh' }}><CircularProgress aria-label="Checking session" /></Box>
+          ) : <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/signup" element={<Signup />} />
+          <Route path="/forgot-password" element={<PasswordReset />} />
+          <Route path="/reset-password" element={<PasswordReset />} />
           <Route path="/admin/*" element={isAdmin ? <AdminDashboard darkMode={darkMode} setDarkMode={setDarkMode} user={user} handleLogout={handleLogout} /> : <Login /> }>
             <Route index element={<AdminHome />} />
             <Route path="products" element={<AdminProductList />} />
@@ -108,6 +138,7 @@ function AppContent() {
             <Route path="create-seller" element={<CreateSeller />} />
             <Route path="sales-report" element={<AdminSalesReport />} />
             <Route path="refunds" element={<AdminRefunds />} />
+            <Route path="sale-entry" element={<SellerSaleEntry />} />
             
             {/* Customer Ledger Routes */}
             <Route path="customer-ledger" element={<CustomerLedger />} />
@@ -118,23 +149,25 @@ function AppContent() {
             <Route path="general-ledger/accounts" element={<ChartOfAccounts />} />
             <Route path="general-ledger/journal" element={<JournalEntries />} />
             <Route path="general-ledger/reports" element={<FinancialReports />} />
+            <Route path="business/profile" element={<BusinessProfile />} />
+            <Route path="business/audit-logs" element={<BusinessAuditLogs />} />
           </Route>
           <Route path="/seller/*" element={isSeller ? <SellerDashboard darkMode={darkMode} setDarkMode={setDarkMode} user={user} handleLogout={handleLogout} /> : <Login /> }>
             <Route index element={<SellerHome />} />
-            <Route path="product-list" element={<SellerProductList />} />
-            <Route path="sale-entry" element={<SellerSaleEntry />} />
-            <Route path="sales-report" element={<SellerSalesReport />} />
-            <Route path="refunds" element={<SellerRefunds />} />
+            <Route path="product-list" element={<StaffPermissionRoute user={user} module="products"><SellerProductList /></StaffPermissionRoute>} />
+            <Route path="sale-entry" element={<StaffPermissionRoute user={user} module="sales" action="create" anyOf={[["sales", "update"], ["refunds", "create"], ["refunds", "update"], ["warrantyClaims", "create"], ["warrantyClaims", "update"]]}><SellerSaleEntry /></StaffPermissionRoute>} />
+            <Route path="sales-report" element={<StaffPermissionRoute user={user} module="sales" action="read" anyOf={[["sales", "update"], ["refunds", "create"], ["refunds", "update"], ["warrantyClaims", "create"], ["warrantyClaims", "update"]]}><SellerSalesReport /></StaffPermissionRoute>} />
             <Route path="generate-invoice" element={<SellerInvoiceGenerator />} />
-            <Route path="clients" element={<SellerClientDetail sellerId={user?._id} />} />
-            
-            {/* Customer Ledger Routes for Seller */}
-            <Route path="customer-ledger" element={<CustomerLedger />} />
-            <Route path="customer-statement/:customerId" element={<CustomerStatement />} />
-            <Route path="outstanding-balances" element={<OutstandingBalances />} />
+            <Route path="clients" element={<StaffPermissionRoute user={user} module="customers"><SellerClientDetail sellerId={user?._id} /></StaffPermissionRoute>} />
+            <Route path="customer-ledger" element={<StaffPermissionRoute user={user} module="customerLedger"><CustomerLedger /></StaffPermissionRoute>} />
+            <Route path="customer-statement/:customerId" element={<StaffPermissionRoute user={user} module="customerLedger"><CustomerStatement /></StaffPermissionRoute>} />
+            <Route path="outstanding-balances" element={<StaffPermissionRoute user={user} module="customerLedger"><OutstandingBalances /></StaffPermissionRoute>} />
+            <Route path="refunds" element={<StaffPermissionRoute user={user} module="refunds"><SellerRefunds /></StaffPermissionRoute>} />
+            <Route path="*" element={<SellerHome />} />
           </Route>
           <Route path="*" element={<Login />} />
-        </Routes>
+          </Routes>}
+        </Suspense>
       </Box>
     </ThemeProvider>
   );
@@ -142,14 +175,6 @@ function AppContent() {
 
 function SellerClientDetailWrapper() {
   const { sellerId } = useParams();
-  
-  // Debug logging
-  if (!sellerId) {
-    console.warn('SellerClientDetailWrapper: sellerId is undefined or empty', { sellerId });
-  } else {
-    console.log('SellerClientDetailWrapper: sellerId received', { sellerId });
-  }
-  
   return <SellerClientDetail sellerId={sellerId} />;
 }
 

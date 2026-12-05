@@ -2,33 +2,52 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Box, Typography, Paper, Grid, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, Chip, IconButton, Button, CircularProgress, Alert,
-  TableSortLabel
+  TableSortLabel, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Tooltip
 } from '@mui/material';
 import { useDarkMode } from '../context/DarkModeContext';
 import API from '../api/api';
 import { useNavigate } from 'react-router-dom';
+import { useSelector } from 'react-redux';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
+import MoneyOffIcon from '@mui/icons-material/MoneyOff';
 
 const OutstandingBalances = () => {
+  const authUser = useSelector((state) => state.auth.user);
   const { darkMode } = useDarkMode();
   const navigate = useNavigate();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [sortConfig, setSortConfig] = useState({ key: 'remainingBalance', direction: 'desc' });
+  const [writeOffTarget, setWriteOffTarget] = useState(null);
+  const [writeOffAmount, setWriteOffAmount] = useState('');
+  const [writeOffReason, setWriteOffReason] = useState('');
+  const [writeOffSaving, setWriteOffSaving] = useState(false);
+  const [writeOffError, setWriteOffError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [registerTarget, setRegisterTarget] = useState(null);
+  const [registerContact, setRegisterContact] = useState('');
+  const [registerSaving, setRegisterSaving] = useState(false);
+  const [registerError, setRegisterError] = useState('');
+  const isAdmin = authUser?.role === 'admin';
 
   const fetchOutstanding = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      let formalOutstanding = [];
+      let formalCustomers = [];
       try {
-        const res = await API.get('/customers/outstanding');
-        formalOutstanding = Array.isArray(res.data) ? res.data : [];
+        const res = await API.get('/customers');
+        formalCustomers = Array.isArray(res.data) ? res.data : [];
       } catch (e) {
-        console.error('Backend /customers/outstanding fetch failed, falling back to sales aggregation:', e);
+        try {
+          const res = await API.get('/customers/outstanding');
+          formalCustomers = Array.isArray(res.data) ? res.data : [];
+        } catch (fallbackError) {
+          console.error('Could not load registered customers:', fallbackError);
+        }
       }
 
       // Fetch sales data to compute days overdue & support aggregation fallback
@@ -38,6 +57,15 @@ const OutstandingBalances = () => {
         allSales = Array.isArray(salesRes.data) ? salesRes.data : [];
       } catch (err) {
         console.error('Failed to fetch sales for overdue computation:', err);
+      }
+
+      const isStaff = authUser?.role === 'staff';
+      if (isStaff) {
+        const ownCustomerKeys = new Set(allSales.flatMap(s => [
+          String(s.customerId?._id || s.customerId || ''),
+          String(s.customerName || s.customer?.name || '').trim().toLowerCase(),
+        ]));
+        formalCustomers = formalCustomers.filter(c => ownCustomerKeys.has(String(c._id)) || ownCustomerKeys.has(String(c.name || '').trim().toLowerCase()));
       }
 
       // Map of customer ID to oldest unpaid invoice date
@@ -59,15 +87,16 @@ const OutstandingBalances = () => {
       const map = {};
 
       // 1. Initialize map with formal outstanding customers
-      formalOutstanding.forEach(c => {
+      formalCustomers.forEach(c => {
         const idStr = String(c._id);
         map[idStr] = {
           _id: c._id,
           name: c.name,
           contact: c.contact || '',
-          totalPurchases: 0,
-          totalPaid: 0,
-          remainingBalance: Number(c.previousDue || 0)
+          totalPurchases: Number(c.totalPurchases || 0),
+          totalPaid: Number(c.totalPaid || 0),
+          remainingBalance: Number(c.currentBalance ?? c.remainingBalance ?? c.previousDue ?? 0),
+          isFormal: true
         };
       });
 
@@ -82,7 +111,7 @@ const OutstandingBalances = () => {
           key = String(idObj);
         } else {
           // Check if formal name matches
-          const matched = formalOutstanding.find(fc => fc.name?.toLowerCase() === name.toLowerCase());
+          const matched = formalCustomers.find(fc => fc.name?.toLowerCase() === name.toLowerCase());
           if (matched) {
             key = String(matched._id);
           } else {
@@ -101,22 +130,14 @@ const OutstandingBalances = () => {
           };
         }
 
+        if (map[key].isFormal) return;
+
         const net = Number(s.netAmount || s.totalAmount || 0);
         const paid = Number(s.paidAmount || s.cashAmount || 0);
 
         map[key].totalPurchases += net;
         map[key].totalPaid += paid;
         map[key].remainingBalance += (net - paid);
-      });
-
-      // 3. For any formal customer that didn't have sales, load their database totals
-      formalOutstanding.forEach(c => {
-        const idStr = String(c._id);
-        if (map[idStr] && map[idStr].totalPurchases === 0 && map[idStr].totalPaid === 0) {
-          map[idStr].remainingBalance = Number(c.currentBalance || c.remainingBalance || c.previousDue || 0);
-          map[idStr].totalPurchases = Number(c.totalPurchases || 0);
-          map[idStr].totalPaid = Number(c.totalPaid || 0);
-        }
       });
 
       // Filter to only keep customers with positive outstanding balance
@@ -143,11 +164,65 @@ const OutstandingBalances = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [authUser]);
 
   useEffect(() => {
     fetchOutstanding();
   }, [fetchOutstanding]);
+
+  const openWriteOff = (customer) => {
+    setWriteOffTarget(customer);
+    setWriteOffAmount(String(Math.max(0, Number(customer.remainingBalance) || 0)));
+    setWriteOffReason('');
+    setWriteOffError('');
+  };
+
+  const submitWriteOff = async () => {
+    if (!writeOffTarget) return;
+    setWriteOffSaving(true);
+    setWriteOffError('');
+    try {
+      await API.post(`/customers/${writeOffTarget._id}/bad-debt-writeoff`, {
+        amount: Number(writeOffAmount),
+        reason: writeOffReason.trim(),
+      });
+      setWriteOffTarget(null);
+      setNotice('Bad debt written off. Customer balance and accounting were updated.');
+      await fetchOutstanding();
+    } catch (requestError) {
+      setWriteOffError(requestError.response?.data?.message || 'Could not write off this balance.');
+    } finally {
+      setWriteOffSaving(false);
+    }
+  };
+
+  const openRegisterCustomer = (customer) => {
+    setRegisterTarget(customer);
+    setRegisterContact(customer.contact || '');
+    setRegisterError('');
+  };
+
+  const submitRegisterCustomer = async () => {
+    if (!registerTarget || !registerContact.trim()) return;
+    setRegisterSaving(true);
+    setRegisterError('');
+    try {
+      await API.post('/customers', {
+        name: registerTarget.name,
+        contact: registerContact.trim(),
+        currentBalance: Number(registerTarget.remainingBalance) || 0,
+        totalPurchases: Number(registerTarget.totalPurchases) || 0,
+        totalPaid: Number(registerTarget.totalPaid) || 0,
+      });
+      setRegisterTarget(null);
+      setNotice('Customer registered with the existing outstanding balance. You can now write it off.');
+      await fetchOutstanding();
+    } catch (requestError) {
+      setRegisterError(requestError.response?.data?.message || 'Could not register this customer.');
+    } finally {
+      setRegisterSaving(false);
+    }
+  };
 
   // Calculations
   const totalOutstanding = useMemo(() => {
@@ -220,6 +295,7 @@ const OutstandingBalances = () => {
 
   return (
     <Box sx={{ p: { xs: 1, md: 3 } }}>
+      {notice && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setNotice('')}>{notice}</Alert>}
       <Box sx={{ mb: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
         <Box>
           <Typography variant="h4" sx={{ fontWeight: 700, color: 'error.main', display: 'flex', alignItems: 'center', gap: 1.5 }}>
@@ -342,9 +418,12 @@ const OutstandingBalances = () => {
                         <Chip label={severity} color={severityColor} size="small" />
                       </TableCell>
                       <TableCell align="center">
-                        <IconButton color="primary" onClick={() => navigate(`../customer-statement/${customer._id}`)}>
-                          <VisibilityIcon />
-                        </IconButton>
+                        <Box sx={{ display: 'flex', justifyContent: 'center' }}>
+                          <IconButton aria-label="View customer statement" color="primary" onClick={() => navigate(`../customer-statement/${customer._id}`)}>
+                            <VisibilityIcon />
+                          </IconButton>
+                          {isAdmin && (customer.isFormal ? <Button size="small" variant="outlined" color="warning" startIcon={<MoneyOffIcon />} onClick={() => openWriteOff(customer)}>Write off</Button> : <Button size="small" variant="outlined" onClick={() => openRegisterCustomer(customer)}>Register customer</Button>)}
+                        </Box>
                       </TableCell>
                     </TableRow>
                   );
@@ -360,6 +439,41 @@ const OutstandingBalances = () => {
           </TableContainer>
         )}
       </Paper>
+      <Dialog open={Boolean(writeOffTarget)} onClose={() => !writeOffSaving && setWriteOffTarget(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Write off customer debt?</DialogTitle>
+        <DialogContent dividers>
+          {writeOffError && <Alert severity="error" sx={{ mb: 2 }}>{writeOffError}</Alert>}
+          <Typography sx={{ mb: 2 }}>
+            This records an uncollectible receivable as <strong>Bad Debt Expense</strong>. It will reduce this customer's balance and Accounts Receivable. Inventory and the original sale remain unchanged.
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            Customer: {writeOffTarget?.name} · Current balance: Rs. {(Number(writeOffTarget?.remainingBalance) || 0).toLocaleString()}
+          </Typography>
+          <TextField label="Amount to write off (Rs.)" type="number" value={writeOffAmount} onChange={event => setWriteOffAmount(event.target.value)} inputProps={{ min: 0.01, max: writeOffTarget?.remainingBalance, step: '0.01' }} required fullWidth sx={{ mb: 2 }} />
+          <TextField label="Reason / collection notes" value={writeOffReason} onChange={event => setWriteOffReason(event.target.value)} inputProps={{ maxLength: 500 }} multiline minRows={3} required fullWidth />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setWriteOffTarget(null)} disabled={writeOffSaving}>Cancel</Button>
+          <Button color="warning" variant="contained" onClick={submitWriteOff} disabled={writeOffSaving || !writeOffReason.trim() || !(Number(writeOffAmount) > 0) || Number(writeOffAmount) > Number(writeOffTarget?.remainingBalance)}>
+            {writeOffSaving ? 'Saving…' : 'Confirm write-off'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog open={Boolean(registerTarget)} onClose={() => !registerSaving && setRegisterTarget(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Register this customer</DialogTitle>
+        <DialogContent dividers>
+          {registerError && <Alert severity="error" sx={{ mb: 2 }}>{registerError}</Alert>}
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            This creates a customer ledger using the existing sales balance of Rs. {(Number(registerTarget?.remainingBalance) || 0).toLocaleString()}.
+          </Typography>
+          <TextField label="Customer name" value={registerTarget?.name || ''} fullWidth disabled sx={{ mb: 2 }} />
+          <TextField label="Contact number" value={registerContact} onChange={event => setRegisterContact(event.target.value)} required fullWidth />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRegisterTarget(null)} disabled={registerSaving}>Cancel</Button>
+          <Button variant="contained" onClick={submitRegisterCustomer} disabled={registerSaving || !registerContact.trim()}>{registerSaving ? 'Registering…' : 'Register customer'}</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 };

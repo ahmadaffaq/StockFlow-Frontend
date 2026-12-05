@@ -33,6 +33,9 @@ import StorefrontIcon from '@mui/icons-material/Storefront';
 import QrCodeIcon from '@mui/icons-material/QrCode';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
 import DeleteIcon from '@mui/icons-material/Delete';
+import FileDownloadIcon from '@mui/icons-material/FileDownload';
+import UploadFileIcon from '@mui/icons-material/UploadFile';
+import * as XLSX from 'xlsx';
 import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
 
@@ -43,6 +46,18 @@ const defaultCategories = [
   'Brakers',
   'Volt Meter'
 ];
+
+const PRODUCT_IMPORT_COLUMNS = [
+  'name', 'category', 'subCategory', 'brand', 'vendor',
+  'vendorCompanyName', 'vendorContactPerson', 'vendorEmail', 'vendorPhone',
+  'vendorStreet', 'vendorCity', 'vendorState', 'vendorCountry', 'vendorPostalCode',
+  'vendorWebsite', 'vendorTaxNumber', 'vendorPaymentTerms', 'vendorPreferredCurrency', 'vendorNotes',
+  'color',
+  'costPerPiece', 'sellingPerPiece', 'cartonQuantity', 'piecesPerCarton',
+  'losePieces', 'SKU', 'image', 'imageFileName', 'warrantyMonths', 'warehouseAddress',
+];
+
+const IMPORTED_VENDOR_NOTE = '[StockFlow Excel Import - New Vendor]';
 
 const AddProduct = ({ onCategoryAdded }) => {
   const [form, setForm] = useState({
@@ -75,25 +90,26 @@ const AddProduct = ({ onCategoryAdded }) => {
   const [addCatOpen, setAddCatOpen] = useState(false);
   const [newCategory, setNewCategory] = useState('');
   const [vendors, setVendors] = useState([]);
+  const [excelFile, setExcelFile] = useState(null);
+  const [bulkImageFiles, setBulkImageFiles] = useState([]);
+  const [bulkUploading, setBulkUploading] = useState(false);
+  const [bulkSummary, setBulkSummary] = useState('');
+  const [bulkErrors, setBulkErrors] = useState([]);
 
   // Fetch vendors and categories on component mount
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const token = localStorage.getItem('token');
-        
         // Fetch vendors
-        const vendorsRes = await API.get('/vendors', {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        setVendors(vendorsRes.data);
+        const vendorsRes = await API.get('/vendors');
+        setVendors(Array.isArray(vendorsRes.data) ? vendorsRes.data : vendorsRes.data?.vendors || []);
         
         // Fetch products to get existing categories and brands
-        const productsRes = await API.get('/products', {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        const productCategories = Array.from(new Set(productsRes.data.map(p => p.category).filter(Boolean)));
-        const productBrands = Array.from(new Set(productsRes.data.map(p => p.brand).filter(Boolean)));
+        const productsRes = await API.get('/products');
+        const products = Array.isArray(productsRes.data) ? productsRes.data : productsRes.data?.products;
+        if (!Array.isArray(products)) throw new Error(productsRes.data?.message || 'Products response was not a list');
+        const productCategories = Array.from(new Set(products.map(p => p.category).filter(Boolean)));
+        const productBrands = Array.from(new Set(products.map(p => p.brand).filter(Boolean)));
         
         // Get saved categories from localStorage
         const savedCategories = localStorage.getItem('productCategories');
@@ -128,14 +144,12 @@ const AddProduct = ({ onCategoryAdded }) => {
   const handleImageUpload = async () => {
     if (!imageFile) return;
     setUploading(true);
-    const token = localStorage.getItem('token');
     const formData = new FormData();
     formData.append('image', imageFile);
     try {
       const res = await API.post('/upload', formData, {
         headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data',
+'Content-Type': 'multipart/form-data',
         },
       });
       setForm(prev => ({ ...prev, image: res.data.url }));
@@ -154,6 +168,253 @@ const AddProduct = ({ onCategoryAdded }) => {
     return `${prefix}-${randomPart}-${timestamp}`;
   };
 
+  const downloadProductTemplate = () => {
+    const workbook = XLSX.utils.book_new();
+    const productsSheet = XLSX.utils.aoa_to_sheet([PRODUCT_IMPORT_COLUMNS]);
+    productsSheet['!cols'] = PRODUCT_IMPORT_COLUMNS.map((column) => ({ wch: Math.max(18, column.length + 4) }));
+    XLSX.utils.book_append_sheet(workbook, productsSheet, 'Products');
+
+    const instructions = [
+      ['StockFlow Product Import Instructions'],
+      ['Fill one product per row in the Products sheet. Do not rename the column headers.'],
+      ['Required: name, category, vendor, costPerPiece, sellingPerPiece.'],
+      ['Opening stock with a positive quantity and cost is posted to Inventory and Opening Balance Equity automatically.'],
+      ['Optional numeric fields default to 0; warrantyMonths defaults to 12. Leave SKU blank to generate one automatically.'],
+      ['If a vendor is not in StockFlow, it is created automatically. Add vendor details in the vendorCompanyName, vendorEmail, vendorPhone, vendorStreet, vendorCity, vendorCountry and other vendor* columns.'],
+      ['Vendor details can be repeated on product rows; non-empty details are combined by vendor name. Any missing details are flagged in the Vendor list for completion.'],
+      ['For images, provide a public image URL in image, or put the image filename in imageFileName and select that image during upload.'],
+      ['Image filenames must match exactly, for example: bulb-001.jpg. Supported images are uploaded to StockFlow before the product is created.'],
+      ['The import reports each failed row. Products that succeeded are kept even if another row fails.'],
+    ];
+    const instructionsSheet = XLSX.utils.aoa_to_sheet(instructions);
+    instructionsSheet['!cols'] = [{ wch: 110 }];
+    XLSX.utils.book_append_sheet(workbook, instructionsSheet, 'Instructions');
+    XLSX.writeFile(workbook, 'stockflow-products-template.xlsx');
+  };
+
+  const handleBulkProductImport = async () => {
+    if (!excelFile) return;
+    setBulkUploading(true);
+    setBulkSummary('');
+    setBulkErrors([]);
+
+    try {
+      const workbook = XLSX.read(await excelFile.arrayBuffer(), { type: 'array' });
+      const sheet = workbook.Sheets.Products || workbook.Sheets[workbook.SheetNames[0]];
+      if (!sheet) throw new Error('Excel file does not contain a Products sheet.');
+
+      const rows = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: true });
+      if (!rows.length) throw new Error('The Products sheet has no product rows.');
+
+      const imageFilesByName = new Map(bulkImageFiles.map((file) => [file.name.toLowerCase(), file]));
+      const uploadedImageUrls = new Map();
+      const failures = [];
+      let addedCount = 0;
+      const createdVendorNames = [];
+      const getValue = (row, ...aliases) => {
+        const normalized = new Map(Object.entries(row).map(([key, value]) => [
+          key.replace(/[^a-z0-9]/gi, '').toLowerCase(), value,
+        ]));
+        for (const alias of aliases) {
+          const value = normalized.get(alias.replace(/[^a-z0-9]/gi, '').toLowerCase());
+          if (value !== undefined && value !== null && String(value).trim() !== '') return value;
+        }
+        return '';
+      };
+      const numberValue = (value, fieldName, rowNumber, defaultValue = 0) => {
+        if (value === '' || value === null || value === undefined) return defaultValue;
+        const parsed = Number(String(value).replace(/,/g, '').trim());
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          throw new Error(`Row ${rowNumber}: ${fieldName} must be a valid non-negative number.`);
+        }
+        return parsed;
+      };
+
+      const getVendorKey = (name) => String(name || '').trim().toLocaleLowerCase();
+      const vendorDetailsByName = new Map();
+      rows.forEach((row) => {
+        const vendorName = String(getValue(row, 'vendor', 'vendorName')).trim();
+        const key = getVendorKey(vendorName);
+        if (!key) return;
+        const details = vendorDetailsByName.get(key) || {};
+        const fields = {
+          companyName: getValue(row, 'vendorCompanyName'),
+          contactPerson: getValue(row, 'vendorContactPerson'),
+          email: getValue(row, 'vendorEmail'),
+          phone: getValue(row, 'vendorPhone'),
+          street: getValue(row, 'vendorStreet'),
+          city: getValue(row, 'vendorCity'),
+          state: getValue(row, 'vendorState'),
+          country: getValue(row, 'vendorCountry'),
+          postalCode: getValue(row, 'vendorPostalCode'),
+          website: getValue(row, 'vendorWebsite'),
+          taxNumber: getValue(row, 'vendorTaxNumber'),
+          paymentTerms: getValue(row, 'vendorPaymentTerms'),
+          preferredCurrency: getValue(row, 'vendorPreferredCurrency'),
+          vendorNotes: getValue(row, 'vendorNotes'),
+        };
+        Object.entries(fields).forEach(([field, value]) => {
+          if (!String(details[field] || '').trim() && String(value || '').trim()) details[field] = String(value).trim();
+        });
+        vendorDetailsByName.set(key, details);
+      });
+
+      const vendorResponse = await API.get('/vendors');
+      const vendorData = Array.isArray(vendorResponse.data)
+        ? vendorResponse.data
+        : vendorResponse.data?.vendors;
+      if (!Array.isArray(vendorData)) throw new Error('Could not load the current vendor list.');
+      const latestVendors = vendorData;
+      const vendorMap = new Map();
+      latestVendors.forEach((vendorRecord) => {
+        [vendorRecord.vendorName, vendorRecord.companyName].forEach((name) => {
+          const key = getVendorKey(name);
+          if (key) vendorMap.set(key, vendorRecord);
+        });
+      });
+      const addedVendors = [];
+
+      const productsResponse = await API.get('/products');
+      const productsData = Array.isArray(productsResponse.data)
+        ? productsResponse.data
+        : productsResponse.data?.products;
+      if (!Array.isArray(productsData)) throw new Error('Could not load the current product list.');
+      const normalizeProductKey = (value) => String(value || '').trim().toLocaleLowerCase();
+      const productVendorName = (product) => typeof product.vendor === 'object'
+        ? product.vendor.companyName || product.vendor.vendorName || ''
+        : product.vendor || product.vendorName || '';
+      const existingProductKeys = new Set(productsData.map((product) =>
+        `${normalizeProductKey(product.name)}::${normalizeProductKey(productVendorName(product))}`
+      ));
+      const existingSkus = new Set(productsData.map((product) => normalizeProductKey(product.SKU)).filter(Boolean));
+      let skippedCount = 0;
+
+      for (let index = 0; index < rows.length; index += 1) {
+        const rowNumber = index + 2;
+        try {
+          const name = String(getValue(rows[index], 'name', 'productName')).trim();
+          const category = String(getValue(rows[index], 'category')).trim();
+          const vendor = String(getValue(rows[index], 'vendor', 'vendorName')).trim();
+          if (!name || !category || !vendor) {
+            throw new Error(`Row ${rowNumber}: name, category, and vendor are required.`);
+          }
+
+          const cartonQuantity = numberValue(getValue(rows[index], 'cartonQuantity'), 'cartonQuantity', rowNumber);
+          const piecesPerCarton = numberValue(getValue(rows[index], 'piecesPerCarton'), 'piecesPerCarton', rowNumber);
+          const losePieces = numberValue(getValue(rows[index], 'losePieces'), 'losePieces', rowNumber);
+          const costPerPiece = numberValue(getValue(rows[index], 'costPerPiece'), 'costPerPiece', rowNumber);
+          const sellingPerPiece = numberValue(getValue(rows[index], 'sellingPerPiece'), 'sellingPerPiece', rowNumber);
+          const totalPieces = cartonQuantity * piecesPerCarton + losePieces;
+          const imageFileName = String(getValue(rows[index], 'imageFileName', 'imageFile')).trim().toLowerCase();
+          let image = String(getValue(rows[index], 'image', 'imageUrl')).trim();
+
+          if (imageFileName) {
+            const imageFile = imageFilesByName.get(imageFileName);
+            if (!imageFile) throw new Error(`Row ${rowNumber}: image file "${imageFileName}" was not selected.`);
+            if (!uploadedImageUrls.has(imageFileName)) {
+              const formData = new FormData();
+              formData.append('image', imageFile);
+              const uploadResponse = await API.post('/upload', formData);
+              const imageUrl = uploadResponse.data?.url;
+              if (!imageUrl) throw new Error(`Row ${rowNumber}: image upload did not return an image URL.`);
+              uploadedImageUrls.set(imageFileName, imageUrl);
+            }
+            image = uploadedImageUrls.get(imageFileName);
+          }
+
+          const vendorKey = getVendorKey(vendor);
+          if (!vendorMap.has(vendorKey)) {
+            const details = vendorDetailsByName.get(vendorKey) || {};
+            const vendorNotes = [
+              IMPORTED_VENDOR_NOTE,
+              'Created from product Excel import. Complete company, contact, email, phone, and address details in the Vendor list.',
+              details.vendorNotes,
+            ].filter(Boolean).join(' ');
+            const createVendorResponse = await API.post('/vendors', {
+              vendorName: vendor,
+              companyName: details.companyName || '',
+              contactPerson: details.contactPerson || '',
+              email: details.email || '',
+              phone: details.phone || '',
+              address: {
+                street: details.street || '',
+                city: details.city || '',
+                state: details.state || '',
+                country: details.country || '',
+                postalCode: details.postalCode || '',
+              },
+              website: details.website || '',
+              taxNumber: details.taxNumber || '',
+              paymentTerms: details.paymentTerms || '',
+              preferredCurrency: details.preferredCurrency || 'USD',
+              notes: vendorNotes,
+              status: 'Active',
+            });
+            const createdVendor = createVendorResponse.data?.vendor || createVendorResponse.data;
+            const vendorRecord = {
+              ...createdVendor,
+              vendorName: createdVendor?.vendorName || vendor,
+              notes: createdVendor?.notes || vendorNotes,
+            };
+            vendorMap.set(vendorKey, vendorRecord);
+            if (vendorRecord.companyName) vendorMap.set(getVendorKey(vendorRecord.companyName), vendorRecord);
+            addedVendors.push(vendorRecord);
+            createdVendorNames.push(vendor);
+          }
+
+          const SKU = String(getValue(rows[index], 'SKU', 'sku')).trim() || generateSKU(name);
+          const productKey = `${normalizeProductKey(name)}::${normalizeProductKey(vendor)}`;
+          if (existingSkus.has(normalizeProductKey(SKU)) || existingProductKeys.has(productKey)) {
+            skippedCount += 1;
+            continue;
+          }
+
+          await API.post('/products', {
+            name,
+            category,
+            subCategory: String(getValue(rows[index], 'subCategory', 'subcategory')).trim(),
+            brand: String(getValue(rows[index], 'brand', 'company')).trim(),
+            vendor,
+            color: String(getValue(rows[index], 'color')).trim(),
+            costPerPiece,
+            costPerCarton: cartonQuantity * piecesPerCarton * costPerPiece,
+            sellingPerPiece,
+            sellingPerCarton: piecesPerCarton * sellingPerPiece,
+            cartonQuantity,
+            piecesPerCarton,
+            losePieces,
+            stockQuantity: cartonQuantity + (losePieces > 0 ? 1 : 0),
+            totalPieces,
+            perPieceProfit: sellingPerPiece - costPerPiece,
+            totalUnitProfit: (sellingPerPiece - costPerPiece) * totalPieces,
+            totalUnitCost: costPerPiece * totalPieces,
+            SKU,
+            image,
+            warrantyMonths: numberValue(getValue(rows[index], 'warrantyMonths'), 'warrantyMonths', rowNumber, 12) || 12,
+            warehouseAddress: String(getValue(rows[index], 'warehouseAddress')).trim(),
+          });
+          addedCount += 1;
+          existingSkus.add(normalizeProductKey(SKU));
+          existingProductKeys.add(productKey);
+        } catch (rowError) {
+          failures.push(rowError.message || `Row ${rowNumber}: product could not be added.`);
+        }
+      }
+
+      if (addedVendors.length) setVendors((current) => [...current, ...addedVendors]);
+      const vendorSummary = createdVendorNames.length
+        ? ` New vendors added: ${[...new Set(createdVendorNames)].join(', ')}. Complete their details in View Vendors.`
+        : '';
+      const skippedSummary = skippedCount ? ` ${skippedCount} existing product${skippedCount === 1 ? '' : 's'} skipped.` : '';
+      setBulkSummary(`${addedCount} product${addedCount === 1 ? '' : 's'} added successfully.${skippedSummary}${failures.length ? ` ${failures.length} row${failures.length === 1 ? '' : 's'} failed.` : ''}${vendorSummary}`);
+      setBulkErrors(failures);
+    } catch (importError) {
+      setBulkErrors([importError.message || 'Could not read this Excel file.']);
+    } finally {
+      setBulkUploading(false);
+    }
+  };
+
   const handleSubmit = async e => {
     e.preventDefault();
     if (imageFile && !form.image) {
@@ -161,7 +422,6 @@ const AddProduct = ({ onCategoryAdded }) => {
       return;
     }
     try {
-      const token = localStorage.getItem('token');
       // Calculate stockQuantity, totalPieces, analytics
       const cartonQty = Number(form.cartonQuantity) || 0;
       const piecesPerCarton = Number(form.piecesPerCarton) || 0;
@@ -204,9 +464,6 @@ const AddProduct = ({ onCategoryAdded }) => {
           warrantyMonths: Number(form.warrantyMonths) || 12,
           warehouseAddress: form.warehouseAddress,
         },
-        {
-          headers: { Authorization: `Bearer ${token}` }
-        }
       );
       setSuccess(`Product added successfully! SKU:${skuValue}`);
       setForm({
@@ -310,6 +567,71 @@ const AddProduct = ({ onCategoryAdded }) => {
               </Alert>
             )}
 
+            <Card sx={{ mb: 3, borderRadius: 2, background: darkMode ? 'rgba(40, 40, 40, 0.8)' : 'background.paper' }}>
+              <CardContent>
+                <Typography variant="h6" fontWeight={600} gutterBottom>
+                  Bulk Add Products from Excel
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                  Download the template and fill one product per row. Vendors missing from your list are added automatically and flagged as New Vendor; use the vendor detail columns to fill their profile. For product images, add a public image URL or provide the image filename and select the matching image files below.
+                </Typography>
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} flexWrap="wrap">
+                  <Button variant="outlined" startIcon={<FileDownloadIcon />} onClick={downloadProductTemplate}>
+                    Download Excel Template
+                  </Button>
+                  <Button variant="outlined" component="label" startIcon={<UploadFileIcon />}>
+                    {excelFile ? 'Change Excel File' : 'Choose Excel File'}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls"
+                      hidden
+                      onChange={(event) => {
+                        setExcelFile(event.target.files?.[0] || null);
+                        setBulkSummary('');
+                        setBulkErrors([]);
+                      }}
+                    />
+                  </Button>
+                  <Button variant="outlined" component="label" startIcon={<AttachFileIcon />}>
+                    Select Product Images
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      hidden
+                      onChange={(event) => setBulkImageFiles(Array.from(event.target.files || []))}
+                    />
+                  </Button>
+                  <Button
+                    variant="contained"
+                    startIcon={bulkUploading ? <CircularProgress size={18} color="inherit" /> : <UploadFileIcon />}
+                    onClick={handleBulkProductImport}
+                    disabled={!excelFile || bulkUploading}
+                  >
+                    {bulkUploading ? 'Adding Products…' : 'Upload & Add All'}
+                  </Button>
+                </Stack>
+                {excelFile && (
+                  <Typography variant="caption" display="block" sx={{ mt: 1 }}>
+                    Excel file: {excelFile.name}
+                  </Typography>
+                )}
+                {bulkImageFiles.length > 0 && (
+                  <Typography variant="caption" display="block">
+                    {bulkImageFiles.length} product image file{bulkImageFiles.length === 1 ? '' : 's'} selected.
+                  </Typography>
+                )}
+                {bulkSummary && <Alert severity={bulkErrors.length ? 'warning' : 'success'} sx={{ mt: 2 }}>{bulkSummary}</Alert>}
+                {bulkErrors.length > 0 && (
+                  <Alert severity="error" sx={{ mt: 1 }}>
+                    <ul style={{ margin: 0, paddingLeft: 20 }}>
+                      {bulkErrors.map((message, index) => <li key={`${index}-${message}`}>{message}</li>)}
+                    </ul>
+                  </Alert>
+                )}
+              </CardContent>
+            </Card>
+
             <form onSubmit={handleSubmit}>
               <Grid container spacing={{ xs: 2, sm: 3 }}>
                 <Grid item xs={12}>
@@ -328,6 +650,9 @@ const AddProduct = ({ onCategoryAdded }) => {
                           Product Details
                         </Typography>
                       </Box>
+                      <Alert severity="info" sx={{ mb: 2 }}>
+                        Opening stock is valued at cost (quantity × cost per piece) and posted once to Inventory and Opening Balance Equity. Products with zero quantity or zero cost do not create an opening-stock entry.
+                      </Alert>
                       <Grid container spacing={2}>
                         <Grid item xs={12} md={6}>
                           <TextField

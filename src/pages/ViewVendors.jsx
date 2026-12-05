@@ -9,6 +9,8 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import { useDarkMode } from '../context/DarkModeContext';
 import API from '../api/api';
 
+const IMPORTED_VENDOR_NOTE = '[StockFlow Excel Import - New Vendor]';
+
 const ViewVendors = () => {
   const [vendors, setVendors] = useState([]);
   const [editVendor, setEditVendor] = useState(null);
@@ -92,7 +94,23 @@ const ViewVendors = () => {
 
   const handleEditSave = async () => {
     try {
-      const res = await API.put(`/vendors/${editVendor._id}`, editVendor);
+      const address = editVendor.address || {};
+      const hasRequiredDetails = [
+        editVendor.companyName,
+        editVendor.email,
+        editVendor.phone,
+        address.street,
+        address.city,
+        address.country,
+      ].every((value) => String(value || '').trim());
+      const vendorToSave = { ...editVendor };
+      if (vendorToSave.notes?.includes(IMPORTED_VENDOR_NOTE) && hasRequiredDetails) {
+        vendorToSave.notes = vendorToSave.notes
+          .replace(IMPORTED_VENDOR_NOTE, '')
+          .replace('Created from product Excel import. Complete company, contact, email, phone, and address details in the Vendor list.', '')
+          .trim();
+      }
+      const res = await API.put(`/vendors/${vendorToSave._id}`, vendorToSave);
       setVendors(vendors.map(v => v._id === res.data._id ? res.data : v));
       setEditOpen(false);
       alert('Vendor updated successfully!');
@@ -666,7 +684,12 @@ const ViewVendors = () => {
                     minWidth: { xs: 10, sm: 100 },
                     color: darkMode ? '#fff' : 'inherit'
                   }}>
-                    {vendor.vendorName || '-'}
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                      <span>{vendor.vendorName || '-'}</span>
+                      {vendor.notes?.includes(IMPORTED_VENDOR_NOTE) && (
+                        <Chip label="New Vendor" size="small" color="warning" variant="outlined" sx={{ height: 20 }} />
+                      )}
+                    </Box>
                   </TableCell>
                   <TableCell sx={{
                     ...cellSx,
@@ -870,6 +893,11 @@ const ViewVendors = () => {
                   <Typography variant="h6" fontWeight={700} color={darkMode ? "primary" : "primary"} sx={{ fontSize: { xs: '1.1rem', sm: '1.25rem' } }}>Edit Vendor Details</Typography>
                 </Box>
                 <Divider sx={{ mb: 2, borderColor: darkMode ? '#333' : '#e0e0e0' }} />
+                {editVendor.notes?.includes(IMPORTED_VENDOR_NOTE) && (
+                  <Alert severity="warning" sx={{ mb: 2 }}>
+                    This vendor was added from a product Excel import. Fill in the company name, email, phone, street, city, and country to clear the New Vendor label.
+                  </Alert>
+                )}
                 <Typography variant="subtitle2" fontWeight={600} gutterBottom sx={{ fontSize: { xs: '0.9rem', sm: '1rem' }, color: darkMode ? '#fff' : 'inherit' }}>Basic Information</Typography>
                 <Grid container spacing={{ xs: 1, sm: 2 }}>
                   <Grid item xs={12} sm={6}>

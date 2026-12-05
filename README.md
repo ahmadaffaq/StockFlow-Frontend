@@ -1,87 +1,51 @@
-# Getting Started with Create React App
+# StockFlow
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+StockFlow is a React and Vite frontend for inventory, sales, purchasing, seller, customer ledger, and financial reporting workflows. It communicates with a separate API service; this repository does not contain the backend or establish SaaS tenancy, authorization, billing, or data protection.
 
-## Available Scripts
+## Requirements
 
-In the project directory, you can run:
+- Node.js 20 or later
+- npm
+- A compatible StockFlow API service for authenticated and data-backed workflows
 
-### `npm start`
-
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
-
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
-
-### `npm test`
-
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
-
-### `npm run build`
-
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
-
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
-
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
-
-## Vercel Deployment
-
-This app is deployed as a Vite React project using Vercel.
-
-- Build command: `npm run build`
-- Output directory: `build`
-- Vercel config file: `vercel.json`
-
-To deploy manually from the project root:
+## Local development
 
 ```bash
 npm install
-vercel --prod
+Copy-Item .env.example .env
+npm run start
 ```
 
-If you connect this repo in the Vercel dashboard, use the root directory and the same build/output settings.
+Vite serves the frontend at `http://localhost:3000`. The example environment points API requests to `http://localhost:5000/api`. Set `VITE_API_URL` in `.env` to the base URL of your API, including `/api` where applicable. If it is unset, the frontend requests the same-origin `/api` path; local Vite development proxies that path to `http://localhost:5000`.
 
-### `npm run eject`
+Only public configuration belongs in `VITE_*` variables: Vite embeds these values in the client bundle. Never put credentials, signing keys, or private API secrets in frontend environment variables.
 
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
+Cookie authentication uses `VITE_AUTH_SESSION_ENDPOINT=/api/auth/session` to restore the user after a page refresh. Configure the same variable in the production frontend build environment. The Axios client sends credentials; the API must allow the frontend origin with credentialed CORS.
 
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+## Scripts
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
+- `npm run start` starts the Vite development server.
+- `npm run build` creates the production bundle in `build/`.
+- `npm run preview` serves the production bundle locally for inspection.
+- `npm test` invokes the configured Vitest runner.
 
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
+## Deployment
 
-## Learn More
+Build with `npm run build` and publish the `build/` directory to a static host. Configure the host to serve `index.html` for application routes and set `VITE_API_URL` to the public API base URL before building. `vercel.json` contains the SPA rewrite and Vite build/output settings.
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+The API must independently enforce authentication, role permissions, and tenant-level data access. Client-side route checks are only navigation behavior and are not security controls.
 
-To learn React, check out the [React documentation](https://reactjs.org/).
+## Public SaaS readiness
 
-### Code Splitting
+This repository is the frontend portion of the product. Before offering it to public customers, verify or implement the following in the API and deployment environment:
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
+- Tenant and organization model, onboarding, invitations, and strict tenant isolation on every read and write.
+- Server-side authorization, secure session/token lifecycle, password reset, MFA policy, rate limiting, and audit logging.
+- Production database backups and restore drills, migrations, monitoring, alerting, and incident response.
+- Billing and subscription lifecycle, plan limits, usage metering, and account cancellation/data export.
+- Privacy policy, terms, cookie/session disclosures, data retention/deletion, and applicable privacy and tax/accounting requirements.
+- Production CORS and allowed-origin policy, HTTPS, security headers, dependency vulnerability review, and secret management.
+- Automated coverage for authentication, permissions, tenant boundaries, accounting calculations, and critical inventory/sales flows.
+- Accessibility, responsive behavior, browser compatibility, error handling, and customer support operations.
 
-### Analyzing the Bundle Size
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+These items need product and backend decisions; a frontend code cleanup cannot certify them as complete.

@@ -141,6 +141,20 @@ const formatDateTimeCell = (dateStr) => {
   );
 };
 
+const getPurchaseOrderEditedAt = (order = {}) => {
+  if (order.lastEditedAt || order.editedAt) return order.lastEditedAt || order.editedAt;
+
+  if (order.createdAt && order.updatedAt) {
+    const createdAt = new Date(order.createdAt).getTime();
+    const updatedAt = new Date(order.updatedAt).getTime();
+    if (Number.isFinite(createdAt) && Number.isFinite(updatedAt) && updatedAt - createdAt > 1000) {
+      return order.updatedAt;
+    }
+  }
+
+  return null;
+};
+
 /** Sort list so the most recently dated PO appears first. */
 const sortByMostRecent = (list) =>
   [...list].sort((a, b) => {
@@ -150,6 +164,32 @@ const sortByMostRecent = (list) =>
     // Tie-break by _id (MongoDB ObjectId encodes creation time)
     return (b._id || '').localeCompare(a._id || '');
   });
+
+const getOrderPaidAmount = (order = {}) => {
+  const amount = (value) => Number(value) || 0;
+  const terms = String(order.paymentTerms || '').toLowerCase();
+
+  // Partial/advance amounts are separate installments. Avoid counting legacy
+  // cash fields again for these terms, which can make the balance hit zero early.
+  if (terms === 'partial payment') {
+    return amount(order.initialPayment) + amount(order.finalPayment);
+  }
+  if (terms === 'advance payment') {
+    return amount(order.advanceAmount) + amount(order.finalPayment);
+  }
+  if (terms === 'cash payment') {
+    return amount(Number(order.cashPaid) > 0 ? order.cashPaid : order.cashAmount);
+  }
+
+  return amount(order.advanceAmount) + amount(order.initialPayment) +
+    amount(order.finalPayment) + amount(Number(order.cashPaid) > 0 ? order.cashPaid : order.cashAmount);
+};
+
+const getOrderRemainingAmount = (order = {}) =>
+  Math.max(0, Number(order.grandTotal || 0) - getOrderPaidAmount(order));
+
+const getOrderPaymentOverage = (order = {}) =>
+  Math.max(getOrderPaidAmount(order) - Number(order.grandTotal || 0), 0);
 
 // ─── Empty form state for Add Product dialog ──────────────────────────────────
 
@@ -197,8 +237,8 @@ const generatePDF = (order) => {
     doc.setFontSize(9);
     doc.text('S/N',        18,              yPosition + 6);
     doc.text('ITEM',       28,              yPosition + 6);
-    doc.text('DESCRIPTION',50,              yPosition + 6);
-    doc.text('CO',         87,              yPosition + 6);
+    doc.text('CATEGORY',   50,              yPosition + 6);
+    doc.text('VENDOR',    83,              yPosition + 6);
     doc.text('QTY',        115,             yPosition + 6, { align: 'right' });
     doc.text('UNIT PRICE', 145,             yPosition + 6, { align: 'right' });
     doc.text('TOTAL',      pageWidth - 17,  yPosition + 6, { align: 'right' });
@@ -272,22 +312,17 @@ const generatePDF = (order) => {
 
   doc.setFontSize(8);
   doc.setTextColor(100, 100, 100);
-  doc.text('PO STATUS', pageWidth - 85, 58);
+  const statusLabelX = pageWidth - 85;
+  doc.text('PO STATUS', statusLabelX, 58);
 
   // Status badge
   const statusColor = getStatusColor(order.orderStatus);
   const [r, g, b] = hexToRgb(statusColor);
   const statusText = (order.orderStatus || 'PENDING').toUpperCase();
-  const statusWidth = Math.max(35, doc.getTextWidth(statusText) + 12);
-  doc.setFillColor(r, g, b);
-  doc.roundedRect(pageWidth - 17 - statusWidth, 56, statusWidth, 8, 2, 2, 'F');
-  doc.setDrawColor(255, 255, 255);
-  doc.setLineWidth(0.3);
-  doc.roundedRect(pageWidth - 17 - statusWidth, 56, statusWidth, 8, 2, 2, 'D');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
-  doc.setTextColor(255, 255, 255);
-  doc.text(statusText, pageWidth - 17 - statusWidth / 2, 61, { align: 'center' });
+  doc.setTextColor(r, g, b);
+  doc.text(statusText, pageWidth - 17, 58, { align: 'right' });
 
   // ── Vendor & Ship To sections ──
   const sectionY = 82;
@@ -331,10 +366,13 @@ const generatePDF = (order) => {
   if (order.items?.length > 0) {
     order.items.forEach((item, index) => {
       try {
-        const desc = item.itemName || '-';
-        const descLines = doc.splitTextToSize(desc, 40);
-        const descHeight = Math.max(1, descLines.length) * 4;
-        const rowHeight  = Math.max(minRowHeight, descHeight + 4);
+        const itemName = item.itemName || item.name || item.productName || item.itemCode || '-';
+        const category = item.category || item.description || '-';
+        const vendorCompany = order.vendorCompanyName || order.companyName || order.vendorName || 'N/A';
+        const itemLines = doc.splitTextToSize(String(itemName), 19);
+        const categoryLines = doc.splitTextToSize(String(category), 32);
+        const vendorLines = doc.splitTextToSize(String(vendorCompany), 28);
+        const rowHeight = Math.max(minRowHeight, Math.max(itemLines.length, categoryLines.length, vendorLines.length) * 4 + 4);
 
         if (currentY + rowHeight + 80 > pageHeight - 30) {
           doc.addPage();
@@ -349,15 +387,16 @@ const generatePDF = (order) => {
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
-        doc.text(item.itemCode || '-', 28, textY);
+        const itemTextY = currentY + (rowHeight - itemLines.length * 3) / 2 + 2;
+        doc.text(itemLines, 28, itemTextY);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7);
-        const descStartY = currentY + (rowHeight - descLines.length * 3) / 2 + 2;
-        doc.text(descLines, 50, descStartY);
+        const descStartY = currentY + (rowHeight - categoryLines.length * 3) / 2 + 2;
+        doc.text(categoryLines, 50, descStartY);
 
-        const brandText = item.brand || item.vendor || item.company || 'N/A';
-        doc.text(brandText, 87, textY);
+        const vendorStartY = currentY + (rowHeight - vendorLines.length * 3) / 2 + 2;
+        doc.text(vendorLines, 83, vendorStartY);
 
         doc.setFontSize(8);
         doc.text(String(item.quantityOrdered || '0'), 115, textY, { align: 'right' });
@@ -412,21 +451,39 @@ const generatePDF = (order) => {
   doc.setLineWidth(0.3);
   doc.line(17, totalsStartY + 10, 14 + bottomSectionWidth - 3, totalsStartY + 10);
 
-  doc.setFontSize(8);
-  doc.setTextColor(70, 70, 70);
-  doc.setFont('helvetica', 'normal');
-  doc.text('Payment Terms:', 17, totalsStartY + 18);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(0, 0, 0);
-  doc.text(order.paymentTerms || 'Net 30', 17, totalsStartY + 25);
+  const isPartialPayment = String(order.paymentTerms || '').toLowerCase() === 'partial payment';
+  const paymentText = (label, value, y) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(70, 70, 70);
+    doc.text(label, 17, y);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(0, 0, 0);
+    doc.text(value, 39, y);
+  };
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(70, 70, 70);
-  doc.text('Payment Method:', 17, totalsStartY + 33);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(0, 0, 0);
-  doc.text(order.paymentMethod || 'Bank Transfer', 17, totalsStartY + 40);
+  if (isPartialPayment) {
+    paymentText('Terms:', order.paymentTerms || 'Partial Payment', totalsStartY + 17);
+    paymentText('Method:', order.paymentMethod || 'N/A', totalsStartY + 24);
+    const formatInstallment = (label, value, dateValue) => {
+      const amount = Number(value || 0);
+      const date = dateValue ? new Date(dateValue).toLocaleDateString() : 'Date: N/A';
+      const paidTag = amount > 0 ? ' | PAID' : '';
+      return `${label}: Rs. ${amount.toFixed(2)} | ${date}${paidTag}`;
+    };
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(70, 70, 70);
+    doc.text(formatInstallment('Initial', order.initialPayment, order.initialPaymentDateTime), 17, totalsStartY + 33);
+    doc.text(formatInstallment('Final', order.finalPayment, order.finalPaymentDateTime), 17, totalsStartY + 39);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`Remaining: Rs. ${getOrderRemainingAmount(order).toFixed(2)}`, 17, totalsStartY + 46);
+  } else {
+    paymentText('Payment Terms:', order.paymentTerms || 'Net 30', totalsStartY + 18);
+    paymentText('Payment Method:', order.paymentMethod || 'Bank Transfer', totalsStartY + 31);
+  }
 
   // Order totals (right)
   const totalsBoxX = 14 + bottomSectionWidth + bottomSectionGap;
@@ -561,15 +618,11 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
     if (!open) return;
     const fetchData = async () => {
       try {
-        const token = localStorage.getItem('token');
-
         const vendorsRes = await API.get('/vendors', {
-          headers: { Authorization: `Bearer ${token}` },
         });
         setVendors(vendorsRes.data);
 
         const productsRes = await API.get('/products', {
-          headers: { Authorization: `Bearer ${token}` },
         });
         const productCategories = Array.from(
           new Set(productsRes.data.map((p) => p.category).filter(Boolean))
@@ -600,14 +653,12 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
   const handleImageUpload = async () => {
     if (!imageFile) return;
     setUploading(true);
-    const token     = localStorage.getItem('token');
     const formData  = new FormData();
     formData.append('image', imageFile);
     try {
       const res = await API.post('/upload', formData, {
         headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data',
+'Content-Type': 'multipart/form-data',
         },
       });
       setProductForm((prev) => ({ ...prev, image: res.data.url }));
@@ -636,7 +687,6 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
       return;
     }
     try {
-      const token          = localStorage.getItem('token');
       const piecesPerCarton = Number(productForm.piecesPerCarton) || 0;
       const costPerPiece    = Number(productForm.costPerPiece) || 0;
       const sellingPerPiece = Number(productForm.sellingPerPiece) || 0;
@@ -670,7 +720,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
           warrantyMonths:  Number(productForm.warrantyMonths) || 12,
           warehouseAddress: productForm.warehouseAddress,
         },
-        { headers: { Authorization: `Bearer ${token}` } }
+        {  }
       );
 
       const createdProduct = res.data;
@@ -1197,6 +1247,7 @@ const AdminPurchaseReport = () => {
 
   const [editOpen, setEditOpen]                   = useState(false);
   const [editOrder, setEditOrder]                 = useState(null);
+  const [originalOrderStatus, setOriginalOrderStatus] = useState('');
   const [originalItemCount, setOriginalItemCount] = useState(0);
   const [showCashAmount, setShowCashAmount]       = useState(false);
   const [showNetDueDate, setShowNetDueDate]       = useState(false);
@@ -1217,13 +1268,11 @@ const AdminPurchaseReport = () => {
   /** Returns true when total payments are less than grand total. */
   const arePaymentsInsufficient = () => {
     if (!editOrder?.grandTotal) return false;
-    const totalPaid =
-      Number(editOrder.advanceAmount  || 0) +
-      Number(editOrder.initialPayment || 0) +
-      Number(editOrder.finalPayment   || 0) +
-      Number(editOrder.cashPaid       || 0);
+    const totalPaid = getOrderPaidAmount(editOrder);
     return totalPaid < Number(editOrder.grandTotal);
   };
+
+  const getEditPaymentOverage = () => getOrderPaymentOverage(editOrder || {});
 
   // ── Shared cell styles ──
   const cellSx = {
@@ -1273,8 +1322,7 @@ const AdminPurchaseReport = () => {
 
   // Fetch vendors
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    API.get('/vendors', { headers: { Authorization: `Bearer ${token}` } })
+    API.get('/vendors', {  })
       .then((res) => setVendors(res.data))
       .catch(() => setVendors([]));
   }, []);
@@ -1400,6 +1448,7 @@ const AdminPurchaseReport = () => {
 
   const handleEdit = (order) => {
     const fullOrder = order;
+    setOriginalOrderStatus(String(fullOrder.orderStatus || '').toLowerCase());
     setEditOrder({
       ...fullOrder,
       poDate:               fullOrder.poDate               ? fullOrder.poDate.split('T')[0]               : new Date().toISOString().split('T')[0],
@@ -1451,21 +1500,12 @@ const AdminPurchaseReport = () => {
       finalPayment:     fullOrder.finalPayment     || 0,
       finalPaymentDateTime: formatDateTimeForInput(fullOrder.finalPaymentDateTime),
       cashPaid:         fullOrder.cashPaid         || 0,
+      remainingPayment: getOrderRemainingAmount(fullOrder).toFixed(2),
       cashPaymentDateTime: formatDateTimeForInput(fullOrder.cashPaymentDateTime),
       attachments:      fullOrder.attachments      || [],
       creditAmount:     fullOrder.creditAmount     || 0,
       advanceApprovedBy: fullOrder.advanceApprovedBy || '',
     });
-
-    // Pre-calculate remaining payment if missing
-    if (!fullOrder.remainingPayment && fullOrder.grandTotal) {
-      const totalPaid =
-        Number(fullOrder.advanceAmount  || 0) +
-        Number(fullOrder.initialPayment || 0) +
-        Number(fullOrder.finalPayment   || 0);
-      const remaining = Math.max(0, Number(fullOrder.grandTotal) - totalPaid);
-      setEditOrder((prev) => ({ ...prev, remainingPayment: remaining.toFixed(2) }));
-    }
 
     setOriginalItemCount(fullOrder.items?.length || 0);
     setEditOpen(true);
@@ -1499,11 +1539,7 @@ const AdminPurchaseReport = () => {
     // Recalculate remaining payment & auto-set payment status
     if (['advanceAmount', 'initialPayment', 'finalPayment', 'cashPaid', 'paymentTerms', 'grandTotal', 'items'].includes(name)) {
       const grandTotal     = Number(updatedOrder.grandTotal || 0);
-      const advanceAmount  = name === 'advanceAmount'  ? Number(value || 0) : Number(editOrder.advanceAmount  || 0);
-      const initialPayment = name === 'initialPayment' ? Number(value || 0) : Number(editOrder.initialPayment || 0);
-      const finalPayment   = name === 'finalPayment'   ? Number(value || 0) : Number(editOrder.finalPayment   || 0);
-      const cashPaid       = name === 'cashPaid'       ? Number(value || 0) : Number(editOrder.cashPaid       || 0);
-      const totalPaid      = advanceAmount + initialPayment + finalPayment + cashPaid;
+      const totalPaid      = getOrderPaidAmount(updatedOrder);
       const remaining      = Math.max(0, grandTotal - totalPaid);
       updatedOrder.remainingPayment = remaining.toFixed(2);
 
@@ -1649,28 +1685,45 @@ const AdminPurchaseReport = () => {
 
   const handleEditSave = async () => {
     try {
-      const token        = localStorage.getItem('token');
+      const isReceivedStatus = String(editOrder.orderStatus || '').toLowerCase() === 'received';
+      const isReReceivingPreviouslyReceivedItems = Boolean(editOrder.inventoryReceived)
+        && originalOrderStatus !== 'received'
+        && isReceivedStatus;
+
+      if (isReReceivingPreviouslyReceivedItems) {
+        const confirmed = window.confirm(
+          'These purchase order items were already received and their stock was added before. Update the PO status to Received without adding the item quantities again?'
+        );
+        if (!confirmed) return;
+      }
+
       const currentItems = editOrder.items || [];
       const newItems     = currentItems.length > originalItemCount
         ? currentItems.slice(originalItemCount)
         : [];
 
+      const { inventoryReceived, ...orderPayload } = editOrder;
       const dataToSend = {
-        ...editOrder,
+        ...orderPayload,
         advancePaymentDateTime: convertToISOString(editOrder.advanceDateTime),
         initialPaymentDateTime: convertToISOString(editOrder.initialPaymentDateTime),
         finalPaymentDateTime:   convertToISOString(editOrder.finalPaymentDateTime),
         cashPaymentDateTime:    convertToISOString(editOrder.cashPaymentDateTime),
         // Only restock newly added items when order is already Received
-        newItems: (editOrder.orderStatus || '').toLowerCase() === 'received' ? newItems : [],
+        newItems: isReceivedStatus && !isReReceivingPreviouslyReceivedItems ? newItems : [],
+        skipInventoryUpdate: isReReceivingPreviouslyReceivedItems,
       };
 
       const response = await API.put(`/purchase-orders/${editOrder._id}`, dataToSend, {
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: {  'Content-Type': 'application/json' },
       });
 
       if (response.data) {
-        const updatedOrder = response.data;
+        const updatedOrder = {
+          ...response.data,
+          inventoryReceived: response.data.inventoryReceived ?? Boolean(inventoryReceived || isReceivedStatus),
+          lastEditedAt: response.data.lastEditedAt || response.data.updatedAt || new Date().toISOString(),
+        };
         const updater      = (list) =>
           sortByMostRecent(list.map((o) => (o._id === updatedOrder._id ? updatedOrder : o)));
         setOrders(updater);
@@ -1696,7 +1749,7 @@ const AdminPurchaseReport = () => {
       const response = await fetch(`${apiRoot}/upload`, {
         method:  'POST',
         body:    formData,
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+        credentials: 'include',
       });
       if (!response.ok) throw new Error('Upload failed');
       const data = await response.json();
@@ -2643,6 +2696,14 @@ const AdminPurchaseReport = () => {
               </>
             )}
 
+            {getEditPaymentOverage() > 0 && (
+              <Grid item xs={12}>
+                <Alert severity="warning" sx={{ py: 0.25 }}>
+                  Payments exceed the purchase order total by Rs. {getEditPaymentOverage().toFixed(2)}.
+                </Alert>
+              </Grid>
+            )}
+
             <Grid item xs={12} sm={6} md={3}>
               <FormControl fullWidth>
                 <InputLabel>Payment Method</InputLabel>
@@ -3023,13 +3084,7 @@ const AdminPurchaseReport = () => {
                 {paginatedOrders.map((order) => {
                   const isHighlighted = highlightPo && order.poNumber === highlightPo && Date.now() < highlightUntil;
                   const statusColor   = getStatusColor(order.orderStatus);
-                  const remaining     = (
-                    Number(order.grandTotal     || 0) -
-                    Number((order.cashPaid ?? order.cashAmount) || 0) -
-                    Number(order.initialPayment || 0) -
-                    Number(order.advanceAmount  || 0) -
-                    Number(order.finalPayment   || 0)
-                  ).toFixed(2);
+                  const remaining = getOrderRemainingAmount(order).toFixed(2);
 
                   return (
                     <TableRow
@@ -3064,7 +3119,14 @@ const AdminPurchaseReport = () => {
                         }}
                         title={order.poNumber}
                       >
-                        {order.poNumber}
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                          <span>{order.poNumber}</span>
+                          {getPurchaseOrderEditedAt(order) && (
+                            <Tooltip title={`Edited on ${new Date(getPurchaseOrderEditedAt(order)).toLocaleString()}`}>
+                              <Chip label="Edited" size="small" color="info" variant="outlined" sx={{ height: 18, fontSize: '0.65rem' }} />
+                            </Tooltip>
+                          )}
+                        </Box>
                       </TableCell>
 
                       <TableCell sx={cellSx} title={order.poDate?.slice(0, 10)}>{order.poDate?.slice(0, 10)}</TableCell>

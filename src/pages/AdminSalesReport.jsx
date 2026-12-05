@@ -33,8 +33,9 @@ import EditIcon from '@mui/icons-material/Edit';
 import PrintIcon from '@mui/icons-material/Print';
 import ReceiptIcon from '@mui/icons-material/Receipt';
 import MoneyOffIcon from '@mui/icons-material/MoneyOff';
-import { generateInvoiceHTML } from '../utils/invoiceUtils';
+import { generateInvoiceHTML, generateWarrantySlipHTML } from '../utils/invoiceUtils';
 import { useDarkMode } from '../context/DarkModeContext';
+import { getNotificationTenantId, notificationSalesChannel, notificationStorageKey } from '../utils/tenantNotifications';
 
 const AdminSalesReport = () => {
   const theme = useTheme();
@@ -52,6 +53,7 @@ const AdminSalesReport = () => {
   const [refundTarget, setRefundTarget] = useState(null);
   const [refundItems, setRefundItems] = useState([]);
   const [refundReason, setRefundReason] = useState('');
+  const [refundMethod, setRefundMethod] = useState('');
   const [sellersById, setSellersById] = useState({});
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -62,6 +64,8 @@ const AdminSalesReport = () => {
   const [tooltipAnchorEl, setTooltipAnchorEl] = useState(null);
   const previewRef = useRef(null);
   const products = useSelector(state => (state?.products?.items) ?? []);
+  const currentUser = useSelector(state => state.auth.user);
+  const notificationTenantId = getNotificationTenantId(currentUser);
 
   const productsMap = useMemo(() => {
     const map = {};
@@ -73,8 +77,7 @@ const AdminSalesReport = () => {
 
   const fetchSales = useCallback(async () => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await API.get('/sales', { headers: { Authorization: `Bearer ${token}` } });
+      const res = await API.get('/sales', {  });
       setSales(res.data);
       // Handle deep-link highlight
       const params = new URLSearchParams(window.location.search);
@@ -102,9 +105,8 @@ const AdminSalesReport = () => {
 
   const fetchSellers = useCallback(async () => {
     try {
-      const token = localStorage.getItem('token');
       // Fetch only sellers
-      const res = await API.get('/users/sellers', { headers: { Authorization: `Bearer ${token}` } });
+      const res = await API.get('/users/sellers', {  });
       const list = Array.isArray(res.data) ? res.data : [];
       const map = {};
       // accept either _id or id fields as keys
@@ -142,19 +144,23 @@ const AdminSalesReport = () => {
   }, [fetchSales]);
 
   const onChanged = useCallback((e) => {
+    if (e?.detail?.tenantId && e.detail.tenantId !== notificationTenantId) return;
     // If the event carries an id, use it to highlight directly
     try { if (e?.detail?.id) handleIncomingNotif(e.detail.id); } catch (err) { }
     fetchSales();
-  }, [fetchSales, handleIncomingNotif]);
+  }, [fetchSales, handleIncomingNotif, notificationTenantId]);
 
   const onStorage = useCallback((e) => {
-    if (e.key === 'sales:changed') { fetchSales(); return; }
-    if (e.key === 'sales:latest') {
-      try { const raw = localStorage.getItem('sales:latest'); if (raw) handleIncomingNotif(JSON.parse(raw)); } catch (err) { }
+    if (!notificationTenantId) return;
+    const changedKey = notificationStorageKey(notificationTenantId, 'sales', 'changed');
+    const latestKey = notificationStorageKey(notificationTenantId, 'sales', 'latest');
+    if (e.key === changedKey) { fetchSales(); return; }
+    if (e.key === latestKey) {
+      try { const raw = localStorage.getItem(latestKey); if (raw) handleIncomingNotif(JSON.parse(raw)); } catch (err) { }
     }
-  }, [fetchSales, handleIncomingNotif]);
+  }, [fetchSales, handleIncomingNotif, notificationTenantId]);
 
-  const onLatest = useCallback((e) => { try { if (e?.detail) handleIncomingNotif(e.detail); } catch (err) { } }, [handleIncomingNotif]);
+  const onLatest = useCallback((e) => { try { if (e?.detail && (!e.detail.tenantId || e.detail.tenantId === notificationTenantId)) handleIncomingNotif(e.detail); } catch (err) { } }, [handleIncomingNotif, notificationTenantId]);
 
   useEffect(() => {
     fetchSales();
@@ -164,7 +170,8 @@ const AdminSalesReport = () => {
     let ch = null;
     try {
       if (window.BroadcastChannel) {
-        ch = new BroadcastChannel('sales');
+        if (!notificationTenantId) return;
+        ch = new BroadcastChannel(notificationSalesChannel(notificationTenantId));
         ch.onmessage = (ev) => { if (ev?.data?.notif) handleIncomingNotif(ev.data.notif); };
       }
     } catch (e) { }
@@ -182,7 +189,7 @@ const AdminSalesReport = () => {
       window.removeEventListener('focus', fetchSales);
       try { if (ch) ch.close(); } catch (e) { }
     };
-  }, [fetchSales, fetchSellers, handleIncomingNotif, onCleared, onChanged, onStorage, onLatest]);
+  }, [fetchSales, fetchSellers, handleIncomingNotif, onCleared, onChanged, onStorage, onLatest, notificationTenantId]);
 
   const filteredSales = useMemo(() => {
     return sales.filter(sale => {
@@ -433,8 +440,31 @@ const AdminSalesReport = () => {
     setPrintPreviewOpen(true);
   }, [products]);
 
+  const handleReprintWarrantySlip = useCallback(async (sale) => {
+    const claim = (sale.warrantyClaims || []).slice(-1)[0];
+    if (!claim) return;
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) { window.alert('Popup blocked. Allow popups to print the warranty slip.'); return; }
+    try {
+      let businessProfile = {};
+      try {
+        const response = await API.get('/business/profile');
+        businessProfile = response.data?.profile || response.data?.businessProfile || response.data?.business || response.data || {};
+      } catch { /* use tenant profile cached in the browser */ }
+      printWindow.document.open();
+      printWindow.document.write(generateWarrantySlipHTML({ sale, claim, businessProfile }));
+      printWindow.document.close();
+      setTimeout(() => { printWindow.focus(); printWindow.print(); }, 300);
+    } catch (error) {
+      if (!printWindow.closed) printWindow.close();
+      window.alert(error.message || 'Could not open the warranty slip.');
+    }
+  }, []);
+
   const handleRefundClick = useCallback((sale) => {
     setRefundTarget(sale);
+    setRefundMethod('');
+    setRefundReason('');
     setRefundModalOpen(true);
   }, []);
 
@@ -1067,6 +1097,11 @@ const AdminSalesReport = () => {
                             }}
                           />
                         )}
+                        {(sale.warrantyClaims || []).length > 0 && <Tooltip title="Reprint latest warranty slip">
+                          <IconButton size="small" aria-label="Reprint latest warranty slip" onClick={() => handleReprintWarrantySlip(sale)}>
+                            <PrintIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>}
                       </TableCell>
                       <TableCell sx={cellSx}>
                         <Tooltip title="View Invoice">
@@ -1080,6 +1115,16 @@ const AdminSalesReport = () => {
                         </Tooltip>
                       </TableCell>
                       <TableCell sx={cellSx}>
+                        <Tooltip title="Edit Sale">
+                          <IconButton
+                            aria-label="Edit sale"
+                            size="small"
+                            color="primary"
+                            onClick={() => { window.location.href = `/admin/sale-entry?edit=${encodeURIComponent(sale._id)}`; }}
+                          >
+                            <EditIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
                         <IconButton
                           onClick={() => handleRefundClick(sale)}
                           sx={{
@@ -1155,6 +1200,11 @@ const AdminSalesReport = () => {
                   }} sx={{ width: { xs: '100%', sm: 120 } }} />
                 </Box>
               ))}
+              <TextField select fullWidth required label="Refund method" value={refundMethod} onChange={event => setRefundMethod(event.target.value)} sx={{ mt: 2 }}>
+                <MenuItem value="Cash">Cash</MenuItem>
+                <MenuItem value="Bank">Bank</MenuItem>
+                <MenuItem value="Customer Credit">Customer Credit</MenuItem>
+              </TextField>
               <TextField fullWidth label="Reason (optional)" value={refundReason} onChange={e => setRefundReason(e.target.value)} multiline rows={2} sx={{ mt: 2 }} />
             </DialogContent>
             <DialogActions>
@@ -1163,8 +1213,8 @@ const AdminSalesReport = () => {
                 try {
                   const payloadItems = (refundItems || []).filter(i => (Number(i.qty) || 0) > 0).map(i => ({ productId: i.productId, SKU: i.SKU, productName: i.productName, quantity: Number(i.qty) }));
                   if (payloadItems.length === 0) { alert('Select at least one item to refund'); return; }
-                  const token = localStorage.getItem('token');
-                  const res = await API.post(`/sales/${refundTarget._id}/refund`, { items: payloadItems, reason: refundReason }, { headers: { Authorization: `Bearer ${token}` } });
+                  if (!refundMethod) { alert('Select a refund method'); return; }
+                  const res = await API.post(`/sales/${refundTarget._id}/refund`, { items: payloadItems, reason: refundReason, refundMethod }, {  });
                   if (res.data && res.data.success) {
                     try { window.dispatchEvent(new CustomEvent('products:changed')); } catch (e) { }
                     try { window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: refundTarget._id } })); } catch (e) { }

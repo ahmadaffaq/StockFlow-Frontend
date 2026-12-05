@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { loginUser, selectAuthStatus, selectAuthError, clearAuthError } from '../redux/authSlice';
 import { 
@@ -26,6 +26,7 @@ const Login = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
   const dispatch = useDispatch();
   const { darkMode, setDarkMode } = useDarkMode();
   const authStatus = useSelector(selectAuthStatus);
@@ -42,7 +43,7 @@ const Login = () => {
     e.preventDefault();
     const result = await dispatch(loginUser({ username, password }));
     if (loginUser.fulfilled.match(result)) {
-      const role = result.payload.user.role;
+      const role = result.payload.role;
       if (role === 'admin') {
         navigate('/admin');
       } else {
@@ -156,6 +157,7 @@ const Login = () => {
 
             {/* Login Form */}
             <form onSubmit={handleLogin}>
+              {location.state?.signupComplete && <Alert severity="success" sx={{ mb: 2 }}>Business account created. Sign in to continue.</Alert>}
               <Stack spacing={2.5}>
                 {/* Username Field */}
                 <TextField
@@ -300,6 +302,10 @@ const Login = () => {
                     'Sign In'
                   )}
                 </Button>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
+                  <Typography variant="body2"><Link to="/forgot-password">Forgot password?</Link></Typography>
+                  <Typography variant="body2"><Link to="/signup">Create a business account</Link></Typography>
+                </Box>
               </Stack>
             </form>
 

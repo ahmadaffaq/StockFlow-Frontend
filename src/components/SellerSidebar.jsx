@@ -10,7 +10,6 @@ import ListAltIcon from '@mui/icons-material/ListAlt';
 import DescriptionIcon from '@mui/icons-material/Description';
 import PersonIcon from '@mui/icons-material/Person';
 import AddBoxIcon from '@mui/icons-material/AddBox';
-import MoneyOffIcon from '@mui/icons-material/MoneyOff';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import MenuIcon from '@mui/icons-material/Menu';
@@ -18,6 +17,8 @@ import CloseIcon from '@mui/icons-material/Close';
 import { Link } from 'react-router-dom';
 import ExitToAppIcon from '@mui/icons-material/ExitToApp';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
+import MoneyOffIcon from '@mui/icons-material/MoneyOff';
+import { hasStaffPermission } from '../utils/staffPermissions';
 
 const drawerWidth = 220;
 const closedWidth = 60;
@@ -83,6 +84,13 @@ const SellerSidebar = ({ user, handleLogout }) => {
 
   const linkProps = useMemo(() => isMobile ? { onClick: handleDrawerToggle } : {}, [isMobile, handleDrawerToggle]);
   const showLabels = useMemo(() => sidebarOpen || (isMobile && mobileVisible && mobileExpanded), [sidebarOpen, isMobile, mobileVisible, mobileExpanded]);
+  const canReadClients = hasStaffPermission(user, 'customers', 'read');
+  const canReadLedger = hasStaffPermission(user, 'customerLedger', 'read');
+  const canReadProducts = hasStaffPermission(user, 'products', 'read');
+  const canCreateSales = hasStaffPermission(user, 'sales', 'create');
+  const canReadSales = hasStaffPermission(user, 'sales', ['read', 'update']) || hasStaffPermission(user, 'refunds', ['create', 'update']) || hasStaffPermission(user, 'warrantyClaims', ['create', 'update']);
+  const canOpenSaleEntry = canCreateSales || hasStaffPermission(user, 'sales', 'update') || hasStaffPermission(user, 'refunds', ['create', 'update']) || hasStaffPermission(user, 'warrantyClaims', ['create', 'update']);
+  const canReadRefunds = hasStaffPermission(user, 'refunds', 'read');
 
   React.useEffect(() => {
     const handler = () => {
@@ -163,7 +171,7 @@ const SellerSidebar = ({ user, handleLogout }) => {
           </ListItem>
         </Tooltip>
         
-        <Tooltip title={!sidebarOpen ? "Client Detail" : ""} placement="right">
+        {canReadClients && <Tooltip title={!sidebarOpen ? "Client Detail" : ""} placement="right">
           <ListItem disablePadding>
             <ListItemButton
               component={Link} {...linkProps}
@@ -176,9 +184,9 @@ const SellerSidebar = ({ user, handleLogout }) => {
               <ListItemText primary="Client Detail" sx={{ display: showLabels ? 'block' : 'none' }} />
             </ListItemButton>
           </ListItem>
-        </Tooltip>
+        </Tooltip>}
 
-        <Tooltip title={!sidebarOpen ? "Customer Ledger" : ""} placement="right">
+        {canReadLedger && <Tooltip title={!sidebarOpen ? "Customer Ledger" : ""} placement="right">
           <ListItem disablePadding>
             <ListItemButton
               component={Link} {...linkProps}
@@ -191,9 +199,9 @@ const SellerSidebar = ({ user, handleLogout }) => {
               <ListItemText primary="Customer Ledger" sx={{ display: showLabels ? 'block' : 'none' }} />
             </ListItemButton>
           </ListItem>
-        </Tooltip>
+        </Tooltip>}
         {/* Products Section */}
-        <Tooltip title={!sidebarOpen ? "Products" : ""} placement="right">
+        {canReadProducts && <Tooltip title={!sidebarOpen ? "Products" : ""} placement="right">
           <ListItem disablePadding>
             <ListItemButton onClick={handleProductsToggle}>
               <ListItemIcon sx={iconTextStyle}><InventoryIcon /></ListItemIcon>
@@ -201,8 +209,8 @@ const SellerSidebar = ({ user, handleLogout }) => {
               {sidebarOpen && (openProducts ? <ExpandLess /> : <ExpandMore />)}
             </ListItemButton>
           </ListItem>
-        </Tooltip>
-        <Collapse in={openProducts} timeout="auto" unmountOnExit>
+        </Tooltip>}
+        {canReadProducts && <Collapse in={openProducts} timeout="auto" unmountOnExit>
           <List component="div" disablePadding>
             <ListItem disablePadding>
               <ListItemButton
@@ -224,8 +232,8 @@ const SellerSidebar = ({ user, handleLogout }) => {
               
             </ListItem>
           </List>
-        </Collapse>
-        <Tooltip title={!sidebarOpen ? "Point Of Sale" : ""} placement="right">
+        </Collapse>}
+        {canOpenSaleEntry && <Tooltip title={!sidebarOpen ? "Point Of Sale" : ""} placement="right">
           <ListItem disablePadding>
             <ListItemButton
               component={Link} {...linkProps}
@@ -238,9 +246,9 @@ const SellerSidebar = ({ user, handleLogout }) => {
               <ListItemText primary="Point Of Sale" sx={{ display: showLabels ? 'block' : 'none' }} />
             </ListItemButton>
           </ListItem>
-        </Tooltip>
+        </Tooltip>}
         
-        <Tooltip title={!sidebarOpen ? "Sales Report" : ""} placement="right">
+        {canReadSales && <Tooltip title={!sidebarOpen ? "Sales Report" : ""} placement="right">
           <ListItem disablePadding>
             <ListItemButton
               component={Link} {...linkProps}
@@ -253,21 +261,16 @@ const SellerSidebar = ({ user, handleLogout }) => {
               <ListItemText primary="Sales Report" sx={{ display: showLabels ? 'block' : 'none' }} />
             </ListItemButton>
           </ListItem>
-        </Tooltip>
-        <Tooltip title={!sidebarOpen ? "Refunds" : ""} placement="right">
+        </Tooltip>}
+
+        {canReadRefunds && <Tooltip title={!sidebarOpen ? "Refunds" : ""} placement="right">
           <ListItem disablePadding>
-            <ListItemButton
-              component={Link} {...linkProps}
-              to="/seller/refunds"
-              key="Refunds"
-              selected={isActive('/seller/refunds')}
-              sx={{ ...activeSx, ...hoverSx }}
-            >
+            <ListItemButton component={Link} {...linkProps} to="/seller/refunds" selected={isActive('/seller/refunds')} sx={{ ...activeSx, ...hoverSx }}>
               <ListItemIcon sx={iconTextStyle}><MoneyOffIcon /></ListItemIcon>
               <ListItemText primary="Refunds" sx={{ display: showLabels ? 'block' : 'none' }} />
             </ListItemButton>
           </ListItem>
-        </Tooltip>
+        </Tooltip>}
         {/* Logout */}
         {typeof handleLogout === 'function' && (
           <Tooltip title={!sidebarOpen ? "Logout" : ""} placement="right">

@@ -10,7 +10,41 @@ function splitProductName(name) {
   return `<span style="display:block;line-height:1.4">${line1}</span><span style="display:block;line-height:1.4">${line2}</span>`;
 }
 
+function getBusinessInvoiceDetails(invoice = {}) {
+  try {
+    const user = JSON.parse(localStorage.getItem('user') || '{}');
+    const tenantId = invoice.tenantId || invoice.businessId || user.tenantId || user.businessId || user.organizationId;
+    const cacheKey = tenantId ? `stockflow:business-profile:${tenantId}` : '';
+    const cached = JSON.parse(cacheKey ? localStorage.getItem(cacheKey) || '{}' : '{}');
+    const profile = cached.profile || cached.businessProfile || cached.business || cached;
+    const invoiceSettings = profile.invoiceDetails || profile.invoice || {};
+    const first = (...values) => values.find(value => value !== undefined && value !== null && value !== '');
+    const format = value => typeof value === 'object' ? Object.values(value).filter(Boolean).join(', ') : value;
+    return {
+      name: first(invoice.businessName, invoiceSettings.businessName, invoiceSettings.name, profile.businessName, profile.name, 'StockFlow'),
+      address: format(first(invoiceSettings.address, profile.invoiceAddress, profile.address, '')),
+      city: first(invoiceSettings.city, profile.city, ''),
+      phone: first(invoiceSettings.phone, profile.invoicePhone, profile.phone, ''),
+      email: first(invoiceSettings.email, profile.invoiceEmail, profile.email, ''),
+      taxNumber: first(invoiceSettings.taxNumber, invoiceSettings.taxId, profile.invoiceTaxNumber, profile.taxNumber, profile.taxId, ''),
+    };
+  } catch {
+    return { name: 'StockFlow', address: '', city: '', phone: '', email: '', taxNumber: '' };
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[character]);
+}
+
 export function generateInvoiceHTML(invoice, products = []) {
+  const business = getBusinessInvoiceDetails(invoice);
+  const sellerAddress = invoice.sellerAddress || invoice.sellingPoint || '';
+  const sellerPhone = invoice.sellerPhone || '';
+  const invoiceNumber = invoice.invoiceNumber || String(invoice._id || '').slice(-6);
+  const invoiceDate = new Date(invoice.createdAt || invoice.date || Date.now());
   const itemsHaveDiscount = (invoice.items || []).some(i => Number(i.discount) > 0);
 
   const refundQtyMap = new Map();
@@ -25,8 +59,9 @@ export function generateInvoiceHTML(invoice, products = []) {
     });
   });
 
+  const hasSavedNetAmount = invoice.netAmount !== undefined && invoice.netAmount !== null;
   let netAmount;
-  if (invoice.netAmount !== undefined && invoice.netAmount !== null) {
+  if (hasSavedNetAmount) {
     netAmount = Number(invoice.netAmount) || 0;
   } else {
     netAmount = (invoice.items || []).reduce((s, i) => {
@@ -38,7 +73,7 @@ export function generateInvoiceHTML(invoice, products = []) {
     }, 0);
   }
 
-  if (invoice.discountAmount && Number(invoice.discountAmount) > 0) {
+  if (!hasSavedNetAmount && invoice.discountAmount && Number(invoice.discountAmount) > 0) {
     netAmount -= Number(invoice.discountAmount);
   }
 
@@ -47,7 +82,7 @@ export function generateInvoiceHTML(invoice, products = []) {
     const origQty = Number(i.quantity) || 0;
     const refundedQty = Number(refundQtyMap.get(key) || 0);
     const usedQty = Math.max(0, origQty - refundedQty);
-    return s + ((Number(i.perPiecePrice) || 0) * usedQty);
+    return s + Math.max(0, ((Number(i.perPiecePrice) || 0) * usedQty) - (Number(i.discount) || 0));
   }, 0);
 
   const hasRefunds = (invoice.refunds || []).length > 0;
@@ -73,7 +108,7 @@ export function generateInvoiceHTML(invoice, products = []) {
   return `
     <html>
       <head>
-        <title>Invoice #${(invoice._id || '').toString().slice(-6)}</title>
+        <title>Invoice #${escapeHtml(invoiceNumber)}</title>
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <style>
           /* ── Reset ─────────────────────────────────────────────── */
@@ -120,7 +155,9 @@ export function generateInvoiceHTML(invoice, products = []) {
             letter-spacing: 0.3px;
             margin-bottom: 2px;
           }
-          .header p { font-size: 16px; margin: 1px 0; }
+          .header p { font-size: 13px; margin: 1px 0; }
+          .branch { margin-top: 3px !important; font-weight: bold; }
+          .invoice-title { font-size: 13px; font-weight: bold; letter-spacing: 1px; margin: 2px 0 4px; }
 
           /* ── Invoice meta ──────────────────────────────────────── */
           .invoice-info { margin: 1mm 0; }
@@ -237,20 +274,24 @@ export function generateInvoiceHTML(invoice, products = []) {
 
           <!-- HEADER -->
           <div class="header">
-            <h1>New Adil Electric Concern</h1>
-            <p>4-B, Jamiat Center, Shah Alam Market</p>
-            <p>Lahore, Pakistan</p>
-            <p>Ph: 0333-4263733</p>
-            <p>info@adilelectric.com | e-roshni.com</p>
+            <h1>${escapeHtml(business.name)}</h1>
+            ${business.address ? `<p>${escapeHtml(business.address)}</p>` : ''}
+            ${business.city ? `<p>${escapeHtml(business.city)}</p>` : ''}
+            ${business.phone ? `<p>Ph: ${escapeHtml(business.phone)}</p>` : ''}
+            ${business.taxNumber ? `<p>Tax ID: ${escapeHtml(business.taxNumber)}</p>` : ''}
+            ${sellerAddress ? `<p class="branch">Address: ${escapeHtml(sellerAddress)}</p>` : ''}
+            <div class="invoice-title">SALES INVOICE</div>
           </div>
 
           <!-- INVOICE META -->
           <div class="invoice-info">
-            <div><strong>Invoice #:</strong> ${(invoice._id || '').toString().slice(-6)}</div>
-            <div><strong>Date:</strong> ${new Date(invoice.createdAt || invoice.date).toLocaleDateString()} &nbsp;<strong>Time:</strong> ${new Date(invoice.createdAt || invoice.date).toLocaleTimeString()}</div>
-            <div><strong>Customer:</strong> ${invoice.customerName || '-'}</div>
-            <div><strong>Contact:</strong> ${invoice.customerContact || '-'}</div>
-            <div><strong>Payment:</strong> ${invoice.paymentMethod || '-'} &nbsp;<strong>Status:</strong> ${invoice.paymentStatus || '-'}${invoice.paymentStatus === 'Credit' && invoice.dueDate ? `<br><strong>Due:</strong> ${new Date(invoice.dueDate).toLocaleDateString()}` : ''}</div>
+            <div><strong>Invoice #:</strong> ${escapeHtml(invoiceNumber)}</div>
+            <div><strong>Date:</strong> ${invoiceDate.toLocaleDateString()} &nbsp;<strong>Time:</strong> ${invoiceDate.toLocaleTimeString()}</div>
+            <div><strong>Seller:</strong> ${escapeHtml(invoice.sellerName || invoice.cashierName || '-')}</div>
+            ${sellerPhone ? `<div><strong>Seller phone:</strong> ${escapeHtml(sellerPhone)}</div>` : ''}
+            <div><strong>Customer:</strong> ${escapeHtml(invoice.customerName || '-')}</div>
+            <div><strong>Contact:</strong> ${escapeHtml(invoice.customerContact || '-')}</div>
+            <div><strong>Payment:</strong> ${escapeHtml(invoice.paymentMethod || '-')} &nbsp;<strong>Status:</strong> ${escapeHtml(invoice.paymentStatus || '-')}${invoice.paymentStatus === 'Credit' && invoice.dueDate ? `<br><strong>Due:</strong> ${new Date(invoice.dueDate).toLocaleDateString()}` : ''}</div>
           </div>
 
           <!-- ITEMS TABLE -->
@@ -275,7 +316,7 @@ export function generateInvoiceHTML(invoice, products = []) {
                 const refundedQty  = Number(refundQtyMap.get(key) || 0);
                 const refundAmt    = Number(refundAmtMap.get(key) || 0);
                 const remainingQty = Math.max(0, origQty - refundedQty);
-                const itemSubtotal = ((Number(i.perPiecePrice) || 0) * remainingQty) - (Number(i.discount) || 0);
+                const itemSubtotal = Math.max(0, ((Number(i.perPiecePrice) || 0) * remainingQty) - (Number(i.discount) || 0));
                 return `
                 <tr>
                   <td>${idx + 1}</td>
@@ -304,7 +345,7 @@ export function generateInvoiceHTML(invoice, products = []) {
                 : (invoice.paidAmount || 0);
               const changeVal   = invoice.changeAmount || 0;
               const discountVal = invoice.discountAmount || 0;
-              const grossTotal  = netAmount + discountVal;
+              const grossTotal  = netAmount;
               const totalRefundAmount = (invoice.refunds || []).reduce(
                 (s, r) => s + (Number(r.totalRefundAmount) || 0), 0
               );
@@ -361,4 +402,53 @@ export function generateInvoiceHTML(invoice, products = []) {
       </body>
     </html>
   `;
+}
+
+export function generateWarrantySlipHTML({ sale = {}, claim = {}, businessProfile = {} } = {}) {
+  let cachedProfile = {};
+  try {
+    const user = JSON.parse(localStorage.getItem('user') || '{}');
+    const tenantId = sale.tenantId || user.tenantId || user.businessId || user.organizationId;
+    const cached = tenantId ? JSON.parse(localStorage.getItem(`stockflow:business-profile:${tenantId}`) || '{}') : {};
+    cachedProfile = cached.profile || cached.businessProfile || cached.business || cached;
+  } catch { /* use the profile fetched from the API */ }
+  const profile = { ...cachedProfile, ...businessProfile };
+  const businessName = profile.name || profile.businessName || sale.businessName || 'Business';
+  const ownerPhone = profile.phone || profile.invoicePhone || 'Not provided';
+  const claimedAt = new Date(claim.createdAt || Date.now());
+  const pickupDateText = claim.expectedPickupAt ? String(claim.expectedPickupAt).slice(0, 10) : '';
+  const fulfillmentMethod = claim.fulfillmentMethod || 'wait-company';
+  const fulfillmentLabel = fulfillmentMethod === 'own-stock'
+    ? 'Replacement issued from business stock'
+    : fulfillmentMethod === 'external-shop'
+      ? 'Replacement sourced from another shop'
+      : 'Waiting for company replacement';
+  const fulfillmentNote = fulfillmentMethod === 'own-stock'
+    ? 'The replacement was given to the customer from the business stock. The company warranty claim remains open.'
+    : fulfillmentMethod === 'external-shop'
+      ? `The replacement was given to the customer from ${escapeHtml(claim.externalShopName || 'another shop')}. The company warranty claim remains open.`
+      : 'The replacement has not been handed out yet. The customer can collect it on the expected date after the company replacement arrives.';
+  const items = (claim.items || []).map((item, index) => `
+    <tr><td>${index + 1}</td><td>${escapeHtml(item.productName || item.SKU || 'Product')}</td>
+    <td>${escapeHtml(item.SKU || '-')}</td><td>${Number(item.quantity) || 0}</td></tr>`).join('');
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Warranty claim slip</title>
+    <style>
+      body{font:14px Arial,sans-serif;color:#222;margin:0;padding:24px}.slip{max-width:720px;margin:auto;border:1px solid #aaa;padding:24px}
+      h1,h2,p{margin:0 0 10px}h1{font-size:22px}h2{font-size:18px;text-align:center;margin:20px 0}
+      .muted{color:#555}.row{display:flex;justify-content:space-between;gap:16px;margin:8px 0}
+      table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #bbb;padding:8px;text-align:left}
+      .notice{background:#f5f5f5;padding:12px;margin:18px 0}.sign{display:flex;justify-content:space-between;margin-top:40px}
+      @media print{body{padding:0}.slip{border:0}}
+    </style></head><body><main class="slip">
+      <h1>${escapeHtml(businessName)}</h1><p>Owner contact: ${escapeHtml(ownerPhone)}</p>
+      <h2>WARRANTY CLAIM RECEIPT</h2>
+      <p><strong>Replacement plan:</strong> ${escapeHtml(fulfillmentLabel)}</p>
+      <div class="row"><span>Claim date: ${escapeHtml(claimedAt.toLocaleString())}</span><span>Invoice: ${escapeHtml(sale.invoiceNumber || String(sale._id || '').slice(-6) || '-')}</span></div>
+      <div class="row"><span>Customer: ${escapeHtml(sale.customerName || '-')}</span><span>Phone: ${escapeHtml(sale.customerContact || '-')}</span></div>
+      <table><thead><tr><th>#</th><th>Product</th><th>SKU</th><th>Qty</th></tr></thead><tbody>${items}</tbody></table>
+      ${fulfillmentMethod === 'wait-company' ? `<p><strong>Expected collection date:</strong> ${escapeHtml(pickupDateText || 'To be confirmed')}</p>` : ''}
+      ${claim.reason ? `<p><strong>Reason:</strong> ${escapeHtml(claim.reason)}</p>` : ''}
+      <div class="notice">${fulfillmentNote} Please keep this slip as proof of the warranty request and contact the business owner before visiting.</div>
+      <div class="sign"><span>Customer signature: __________________</span><span>Authorized by: __________________</span></div>
+    </main></body></html>`;
 }

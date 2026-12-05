@@ -284,8 +284,7 @@ const AdminProductProfile = () => {
     const fetchProduct = async () => {
       setLoading(true);
       try {
-        const token = localStorage.getItem('token');
-        const res = await API.get(`/products/${productId}`, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await API.get(`/products/${productId}`, {  });
         setProduct(res.data);
       } catch (err) {
         setError('Failed to load product info');
@@ -303,8 +302,7 @@ const AdminProductProfile = () => {
     const sku = product.SKU;
     const fetchActivity = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const salesRes = await API.get('/sales', { headers: { Authorization: `Bearer ${token}` } });
+        const salesRes = await API.get('/sales', {  });
         const allSales = Array.isArray(salesRes.data) ? salesRes.data : [];
         // filter by productId or SKU
         const salesForProduct = allSales.filter(sale =>
@@ -391,8 +389,7 @@ const AdminProductProfile = () => {
 
       // fetch related purchase orders
       try {
-        const token = localStorage.getItem('token');
-        const poRes = await API.get('/purchase-orders', { headers: { Authorization: `Bearer ${token}` } });
+        const poRes = await API.get('/purchase-orders', {  });
         const list = Array.isArray(poRes.data) ? poRes.data : [];
         const filtered = list.filter(po =>
           Array.isArray(po.items) && po.items.some(it => it.itemCode === sku)
@@ -413,8 +410,7 @@ const AdminProductProfile = () => {
       if (!productId) return;
       (async () => {
         try {
-          const token = localStorage.getItem('token');
-          const res = await API.get(`/products/${productId}`, { headers: { Authorization: `Bearer ${token}` } });
+          const res = await API.get(`/products/${productId}`, {  });
           setProduct(res.data);
         } catch (err) {
           // silently ignore

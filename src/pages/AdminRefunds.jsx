@@ -27,8 +27,7 @@ const AdminRefunds = () => {
 	useEffect(() => {
 		const fetch = async () => {
 			try {
-				const token = localStorage.getItem('token');
-				const res = await API.get('/sales', { headers: { Authorization: `Bearer ${token}` } });
+				const res = await API.get('/sales', {  });
 				const list = Array.isArray(res.data) ? res.data : [];
 				const filtered = list.filter(s => Array.isArray(s.refunds) && s.refunds.length > 0);
 				console.log('Refund Sales:', filtered);
@@ -41,8 +40,7 @@ const AdminRefunds = () => {
 		fetch();
 		const fetchSellers = async () => {
 			try {
-				const token = localStorage.getItem('token');
-				const res = await API.get('/users/sellers', { headers: { Authorization: `Bearer ${token}` } });
+				const res = await API.get('/users/sellers', {  });
 				const list = Array.isArray(res.data) ? res.data : [];
 				const map = {};
 				list.forEach(u => { const key = u?._id || u?.id; if (key) map[key] = u; });

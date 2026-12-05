@@ -56,9 +56,8 @@ const VendorForm = ({ onSuccess }) => {
       return;
     }
     try {
-      const token = localStorage.getItem('token');
       await API.post('/vendors', form, {
-        headers: { Authorization: `Bearer ${token}` }
+
       });
       setSuccess('Vendor added successfully!');
       setError('');

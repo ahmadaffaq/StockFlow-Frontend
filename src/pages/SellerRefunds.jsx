@@ -22,9 +22,7 @@ const SellerRefunds = () => {
 	useEffect(() => {
 		const fetch = async () => {
 			try {
-				const token = localStorage.getItem('token');
-				const payload = JSON.parse(atob(token.split('.')[1]));
-				const res = await API.get(`/sales?sellerId=${payload.id}&limit=500`, { headers: { Authorization: `Bearer ${token}` } });
+				const res = await API.get('/sales?limit=500');
 				const list = Array.isArray(res.data) ? res.data : [];
 				const filtered = list.filter(s => Array.isArray(s.refunds) && s.refunds.length > 0);
 				console.log('Seller Refund Sales:', filtered);

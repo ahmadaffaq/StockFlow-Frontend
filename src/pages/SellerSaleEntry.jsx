@@ -1,10 +1,11 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { useDispatch } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import { fetchProducts } from '../redux/productsSlice';
 import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
+import { hasStaffPermission } from '../utils/staffPermissions';
 import {
-  Box, Paper, Typography, TextField, Button, MenuItem, FormControl, InputLabel, Select, Divider, List, ListItem, ListItemText, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, Autocomplete, Chip, Grid, InputAdornment, Tooltip, Checkbox, FormControlLabel, useTheme, useMediaQuery, Table, TableHead, TableBody, TableRow, TableCell, Badge, Fab, Collapse, Card, CardContent, Stack, Slide, Grow
+  Alert, Box, Paper, Typography, TextField, Button, MenuItem, FormControl, InputLabel, Select, Divider, List, ListItem, ListItemText, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, Autocomplete, Chip, Grid, InputAdornment, Tooltip, Checkbox, FormControlLabel, Radio, RadioGroup, useTheme, useMediaQuery, Table, TableHead, TableBody, TableRow, TableCell, Badge, Fab, Collapse, Card, CardContent, Stack, Slide, Grow
 } from '@mui/material';
 
 import EditIcon from '@mui/icons-material/Edit';
@@ -25,9 +26,27 @@ import ShieldIcon from '@mui/icons-material/Shield';
 import Inventory2Icon from '@mui/icons-material/Inventory2';
 import PersonIcon from '@mui/icons-material/Person';
 import SaveIcon from '@mui/icons-material/Save';
-import { generateInvoiceHTML } from '../utils/invoiceUtils';
+import { generateInvoiceHTML, generateWarrantySlipHTML } from '../utils/invoiceUtils';
+import { getNotificationTenantId, notificationSalesChannel, notificationStorageKey } from '../utils/tenantNotifications';
 
 const SellerSaleEntry = () => {
+  const isAdmin = useSelector((state) => state.auth.role === 'admin');
+  const isSeller = useSelector((state) => state.auth.role === 'staff');
+  const storeUser = useSelector((state) => state.auth.user);
+  const notificationTenantId = getNotificationTenantId(storeUser);
+  const canCreateSale = hasStaffPermission(storeUser, 'sales', 'create');
+  const canClaimWarranty = hasStaffPermission(storeUser, 'warrantyClaims', ['create', 'update']);
+  const canProcessRefund = hasStaffPermission(storeUser, 'refunds', ['create', 'update']);
+  const currentUserId = String(storeUser?._id || storeUser?.id || '');
+  const canEditSale = (sale) => {
+    if (isAdmin) return true;
+    const saleOwnerId = String(sale?.sellerId?._id || sale?.sellerId?.id || sale?.sellerId || '');
+    return isSeller && currentUserId !== '' && saleOwnerId === currentUserId && hasStaffPermission(storeUser, 'sales', 'update');
+  };
+  const canOpenSaleActions = (sale) => canEditSale(sale) || (
+    isSeller && String(sale?.sellerId?._id || sale?.sellerId?.id || sale?.sellerId || '') === currentUserId &&
+    (canProcessRefund || canClaimWarranty)
+  );
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const isTablet = useMediaQuery(theme.breakpoints.between('sm', 'md'));
@@ -65,9 +84,15 @@ const SellerSaleEntry = () => {
   const [refundModalOpen, setRefundModalOpen] = useState(false);
   const [refundItems, setRefundItems] = useState([]);
   const [refundReason, setRefundReason] = useState('');
+  const [refundMethod, setRefundMethod] = useState('');
   const [warrantyModalOpen, setWarrantyModalOpen] = useState(false);
+  const [warrantyError, setWarrantyError] = useState('');
   const [warrantyItems, setWarrantyItems] = useState([]);
   const [warrantyReason, setWarrantyReason] = useState('');
+  const [warrantyExpectedDate, setWarrantyExpectedDate] = useState('');
+  const [warrantyFulfillmentMode, setWarrantyFulfillmentMode] = useState('wait-company');
+  const [warrantyExternalShopName, setWarrantyExternalShopName] = useState('');
+  const [warrantySlipHtml, setWarrantySlipHtml] = useState('');
   const [receivedAmount, setReceivedAmount] = useState(0);
   const [paymentParts, setPaymentParts] = useState([{ amount: '', date: new Date().toISOString().split('T')[0] }]);
   const [dueDate, setDueDate] = useState('');
@@ -87,30 +112,34 @@ const SellerSaleEntry = () => {
 
   // Helper to notify other windows/tabs and in-page listeners about a sale
   const notifySale = (notif) => {
-    if (!notif) return;
+    if (!notif || !notificationTenantId) return;
+    const historyKey = notificationStorageKey(notificationTenantId, 'sales', 'history');
+    const latestKey = notificationStorageKey(notificationTenantId, 'sales', 'latest');
+    const changedKey = notificationStorageKey(notificationTenantId, 'sales', 'changed');
+    const tenantNotif = { ...notif, tenantId: notificationTenantId };
     try {
       // history
       try {
-        const raw = localStorage.getItem('sales:history');
+        const raw = localStorage.getItem(historyKey);
         const hist = raw ? JSON.parse(raw) : [];
         hist.unshift(notif);
-        localStorage.setItem('sales:history', JSON.stringify(hist.slice(0, 50)));
-      } catch (e) { try { localStorage.setItem('sales:history', JSON.stringify([notif])); } catch (e) { } }
+        localStorage.setItem(historyKey, JSON.stringify(hist.slice(0, 50)));
+      } catch (e) { try { localStorage.setItem(historyKey, JSON.stringify([tenantNotif])); } catch (e) { } }
 
       // latest pointer
-      localStorage.setItem('sales:latest', JSON.stringify(notif));
+      localStorage.setItem(latestKey, JSON.stringify(tenantNotif));
 
       // BroadcastChannel for same-origin quick delivery
       if (window.BroadcastChannel) {
-        try { const ch = new BroadcastChannel('sales'); ch.postMessage({ notif }); ch.close(); } catch (e) { }
+        try { const ch = new BroadcastChannel(notificationSalesChannel(notificationTenantId)); ch.postMessage({ notif: tenantNotif }); ch.close(); } catch (e) { }
       }
 
       // Fire both a specialized event and the general change event
-      try { window.dispatchEvent(new CustomEvent('sales:latest', { detail: notif })); } catch (e) { }
-      try { window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: notif.id } })); } catch (e) { }
+      try { window.dispatchEvent(new CustomEvent('sales:latest', { detail: tenantNotif })); } catch (e) { }
+      try { window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: notif.id, tenantId: notificationTenantId } })); } catch (e) { }
 
       // storage flag for other tabs
-      try { localStorage.setItem('sales:changed', String(Date.now())); } catch (e) { }
+      try { localStorage.setItem(changedKey, String(Date.now())); } catch (e) { }
     } catch (e) { }
   };
 
@@ -118,8 +147,7 @@ const SellerSaleEntry = () => {
   useEffect(() => {
     const fetchProducts = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const res = await API.get('/products', { headers: { Authorization: `Bearer ${token}` } });
+        const res = await API.get('/products', {  });
         setProducts(res.data);
       } catch (e) {
         setProducts([]);
@@ -127,9 +155,7 @@ const SellerSaleEntry = () => {
     };
     const fetchSales = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        const res = await API.get(`/sales?sellerId=${payload.id}&limit=10`, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await API.get('/sales?limit=10', {  });
         setRecentSales(Array.isArray(res.data) ? (res.data.filter(s => (Number(s.totalQuantity) || Number(s.netAmount) || 0) > 0).slice(0, 10)) : []);
       } catch {
         setRecentSales([]);
@@ -137,10 +163,8 @@ const SellerSaleEntry = () => {
     };
     const fetchCustomers = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const payload = JSON.parse(atob(token.split('.')[1]));
         // fetch recent sales (up to 200) and derive unique customers
-        const res = await API.get(`/sales?sellerId=${payload.id}&limit=200`, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await API.get('/sales?limit=200', {  });
         const sales = Array.isArray(res.data) ? res.data : [];
         const map = new Map();
         sales.forEach(s => {
@@ -156,10 +180,8 @@ const SellerSaleEntry = () => {
     };
     const fetchCashiers = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const payload = JSON.parse(atob(token.split('.')[1]));
         // fetch recent sales (up to 200) and derive unique cashiers
-        const res = await API.get(`/sales?sellerId=${payload.id}&limit=200`, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await API.get('/sales?limit=200', {  });
         const sales = Array.isArray(res.data) ? res.data : [];
         const setC = new Set();
         sales.forEach(s => {
@@ -241,7 +263,7 @@ const SellerSaleEntry = () => {
           productName: prod.name,
           brand: prod.brand || newItems[idx].brand || '',
           SKU: prod.SKU,
-          perPiecePrice: 0, // Seller must add price manually
+          perPiecePrice: Number(prod.sellingPerPiece) || 0,
           quantity: 0,
           discount: 0,
           subtotal: 0
@@ -257,7 +279,7 @@ const SellerSaleEntry = () => {
           productName: prod.name,
           SKU: prod.SKU,
           brand: prod.brand || newItems[idx].brand || '',
-          perPiecePrice: Number(prod.sellingPerPiece) || newItems[idx].perPiecePrice || 0,
+          perPiecePrice: Number(prod.sellingPerPiece) || 0,
           quantity: Number(newItems[idx].quantity) || 1,
           discount: Number(newItems[idx].discount) || 0,
           subtotal: ((Number(prod.sellingPerPiece) || 0) * (Number(newItems[idx].quantity) || 1)) - (Number(newItems[idx].discount) || 0)
@@ -353,11 +375,11 @@ const SellerSaleEntry = () => {
     const file = fileToUpload || paymentProofFile;
     if (!file) return '';
     try {
-      const token = localStorage.getItem('token');
       const formData = new FormData();
       formData.append('image', file);
       const res = await API.post('/upload', formData, {
-        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'multipart/form-data' }
+        headers: { 'Content-Type': 'multipart/form-data' },
+        withCredentials: true,
       });
       return res.data.url;
     } catch {
@@ -374,6 +396,45 @@ const SellerSaleEntry = () => {
 
   const saveSale = async () => {
     setError(''); setSuccess('');
+
+    if (!items.length || items.some(item => !item.productId || Number(item.quantity) <= 0)) {
+      setError('Select a product and enter a quantity greater than zero for every item.');
+      return null;
+    }
+    if (items.some(item => !Number.isFinite(Number(item.perPiecePrice)) || Number(item.perPiecePrice) <= 0)) {
+      setError('A valid selling price is required for every item. Check the product selling price or enter it manually.');
+      return null;
+    }
+    const lineGross = items.map(item => Number(item.perPiecePrice) * Number(item.quantity));
+    if (items.some((item, idx) => Number(item.discount || 0) < 0 || Number(item.discount || 0) > lineGross[idx])) {
+      setError('An item discount cannot be greater than that item’s subtotal.');
+      return null;
+    }
+    const subtotalAfterItemDiscounts = lineGross.reduce((sum, value, idx) => sum + value - Number(items[idx].discount || 0), 0);
+    const invoiceDiscount = Number(discountAmount) || 0;
+    if (!Number.isFinite(invoiceDiscount) || invoiceDiscount < 0 || invoiceDiscount > subtotalAfterItemDiscounts) {
+      setError('Invoice discount cannot be greater than the subtotal after item discounts.');
+      return null;
+    }
+    if (netAmount <= 0) {
+      setError('Sale total must be greater than zero.');
+      return null;
+    }
+    const amountReceived = paymentStatus === 'Partial Paid'
+      ? paymentParts.reduce((sum, part) => sum + (Number(part.amount) || 0), 0)
+      : paymentStatus === 'Paid' ? Number(paidAmount) || 0 : 0;
+    if (amountReceived + 0.01 < netAmount && (!customerName.trim() || !customerContact.trim())) {
+      setError('Enter the customer name and contact number before saving an unpaid, credit, or partial-paid sale.');
+      return null;
+    }
+    if (paymentStatus === 'Paid' && Math.abs(amountReceived - netAmount) > 0.01) {
+      setError('For a Paid sale, the received amount must equal the net sale total.');
+      return null;
+    }
+    if (paymentStatus === 'Partial Paid' && (amountReceived <= 0 || amountReceived >= netAmount)) {
+      setError('Partial payment must be greater than zero and less than the net sale total.');
+      return null;
+    }
     
     // Validate Cash Amount if payment method is Cash
     if (paymentMethod === 'Cash') {
@@ -389,7 +450,6 @@ const SellerSaleEntry = () => {
     }
 
     setSubmitting(true);
-    const token = localStorage.getItem('token');
     try {
       // If payment proof file is selected, upload it; otherwise use existing URL
       let proofUrl = '';
@@ -401,13 +461,17 @@ const SellerSaleEntry = () => {
           proofUrl = paymentProofUrl;
         }
       }
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      const effectivePaid = paymentStatus === 'Partial Paid' ? (Number(receivedAmount) || 0) : (Number(paidAmount) || 0);
+      const currentUser = storeUser;
+      const effectivePaid = paymentStatus === 'Partial Paid'
+        ? amountReceived
+        : paymentStatus === 'Paid'
+          ? (Number(paidAmount) || 0)
+          : 0;
       const adminEmail = 'adilelectric17@gmail.com';
       const res = await API.post('/sales', {
         items,
-        sellerId: payload.id,
-        sellerName: payload.username,
+        sellerId: currentUser?._id || currentUser?.id,
+        sellerName: currentUser?.username,
         cashierName,
         customerName,
         customerContact,
@@ -423,7 +487,7 @@ const SellerSaleEntry = () => {
         cashAmount: paymentMethod === 'Cash' ? effectivePaid : 0,
         changeAmount: Number(changeAmount) || 0,
         paymentParts: paymentStatus === 'Partial Paid' ? paymentParts.filter(p => Number(p.amount) > 0).map(p => ({ amount: Number(p.amount), date: p.date })) : []
-      }, { headers: { Authorization: `Bearer ${token}` } });
+      }, {  });
       const saved = res.data;
       setSuccess('Sale recorded!');
 
@@ -442,18 +506,16 @@ const SellerSaleEntry = () => {
       try {
         const notif = { id: saved._id, sellerName: payload.username, cashierName: cashierName || payload.username, invoiceNumber: saved._id?.substr(-6), createdAt: saved.createdAt || Date.now(), ts: Date.now(), type: 'created', totalItems: Number(totalQuantity) || 0 };
         try { notifySale(notif); } catch (e) { /* continue */ }
-        try { window.dispatchEvent(new CustomEvent('sales:latest', { detail: notif })); } catch (e) { }
       } catch (e) { }
 
       // 3. Dispatch custom events
-      window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: saved._id } }));
-      try { localStorage.setItem('sales:changed', String(Date.now())); } catch (e) { }
+      window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: saved._id, tenantId: notificationTenantId } }));
+      try { localStorage.setItem(notificationStorageKey(notificationTenantId, 'sales', 'changed'), String(Date.now())); } catch (e) { }
 
       // 4. Refresh recent sales in background (non-blocking)
       (async () => {
         try {
-          const recentPayload = JSON.parse(atob(token.split('.')[1]));
-          const recentRes = await API.get(`/sales?sellerId=${recentPayload.id}&limit=10`, { headers: { Authorization: `Bearer ${token}` } });
+          const recentRes = await API.get('/sales?limit=10', {  });
           setRecentSales(Array.isArray(recentRes.data) ? recentRes.data.filter(s => (Number(s.totalQuantity) || Number(s.netAmount) || 0) > 0).slice(0, 10) : []);
         } catch (e) { console.error('Failed to refresh recent sales:', e); }
       })();
@@ -508,6 +570,10 @@ const SellerSaleEntry = () => {
   };
 
   const openEdit = sale => {
+    if (!canOpenSaleActions(sale)) {
+      setError('You do not have permission to manage this sale.');
+      return;
+    }
     setEditSale(sale);
     // normalize items and populate brand from current products list when possible
     const mappedItems = sale.items ? sale.items.map(item => {
@@ -571,32 +637,39 @@ const SellerSaleEntry = () => {
           subtotal: 0
         };
       } else {
+        const isSameProduct = String(newItems[idx].productId || '') === String(prod._id);
+        const existingPrice = Number(newItems[idx].perPiecePrice) || 0;
+        const selectedPrice = isSameProduct && existingPrice > 0 ? existingPrice : (Number(prod.sellingPerPiece) || 0);
         newItems[idx] = {
           ...newItems[idx],
           productId: prod._id,
           productName: prod.name,
           brand: prod.brand || newItems[idx].brand || '',
           SKU: prod.SKU,
-          perPiecePrice: newItems[idx].perPiecePrice || 0,
+          perPiecePrice: selectedPrice,
           quantity: newItems[idx].quantity || 0,
           discount: newItems[idx].discount || 0,
-          subtotal: (newItems[idx].perPiecePrice || 0) * (newItems[idx].quantity || 0) - (newItems[idx].discount || 0)
+          subtotal: selectedPrice * (newItems[idx].quantity || 0) - (newItems[idx].discount || 0)
         };
       }
     } else if (name === 'SKU') {
       const enteredSKU = String(value || '').trim();
       const prod = findProductBySKU(enteredSKU);
       if (prod) {
+        const isSameProduct = String(newItems[idx].productId || '') === String(prod._id);
+        const existingPrice = Number(newItems[idx].perPiecePrice) || 0;
+        const selectedPrice = isSameProduct && existingPrice > 0 ? existingPrice : (Number(prod.sellingPerPiece) || 0);
+        const selectedQty = Number(newItems[idx].quantity) || 1;
         newItems[idx] = {
           ...newItems[idx],
           productId: prod._id,
           productName: prod.name,
           SKU: prod.SKU,
           brand: prod.brand || newItems[idx].brand || '',
-          perPiecePrice: Number(prod.sellingPerPiece) || newItems[idx].perPiecePrice || 0,
-          quantity: Number(newItems[idx].quantity) || 1,
+          perPiecePrice: selectedPrice,
+          quantity: selectedQty,
           discount: Number(newItems[idx].discount) || 0,
-          subtotal: ((Number(prod.sellingPerPiece) || 0) * (Number(newItems[idx].quantity) || 1)) - (Number(newItems[idx].discount) || 0)
+          subtotal: (selectedPrice * selectedQty) - (Number(newItems[idx].discount) || 0)
         };
       } else {
         newItems[idx] = {
@@ -637,11 +710,10 @@ const SellerSaleEntry = () => {
     setEditForm({ ...editForm, items: editForm.items.filter((_, i) => i !== idx) });
   };
 
-  const saveEdit = async () => {
+  const saveEdit = async ({ closeDialog = true } = {}) => {
     if (!editSale) return;
     setError(''); setSuccess('');
     try {
-      const token = localStorage.getItem('token');
       // If new payment proof file is selected, upload it; otherwise keep existing URL
       let proofUrl = editSale.paymentProofUrl || '';
       if (editForm.paymentMethod !== 'Cash' && editPaymentProofFile) {
@@ -649,41 +721,57 @@ const SellerSaleEntry = () => {
       } else if (editForm.paymentMethod === 'Cash') {
         proofUrl = ''; // Clear proof URL if changing to Cash
       }
-      const itemDiscounts = editForm.items.reduce((sum, i) => sum + (Number(i.discount) || 0), 0);
       const globalDiscount = Number(editForm.discountAmount || 0);
-      const totalDiscountAmount = itemDiscounts + globalDiscount;
       const editNetAmount = editForm.items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) - (Number(i.discount) || 0)), 0) - globalDiscount;
-      
-      // Validate Cash Amount if payment method is Cash
-      if (editForm.paymentMethod === 'Cash') {
-        const cashValStr = String(editForm.paidAmount).trim();
-        if (cashValStr !== '' && Number(cashValStr) !== 0) {
-          if (Number(cashValStr) !== Number(editNetAmount)) {
-            const errMsg = `Cash Amount (Rs. ${Number(cashValStr).toLocaleString()}) must match the Net Amount (Rs. ${editNetAmount.toLocaleString()}) exactly, or be left empty.`;
-            alert(errMsg);
-            setError(errMsg);
-            return;
-          }
-        }
-      }
 
-      const editChangeAmount = Math.max(0, (Number(editForm.paidAmount) || 0) - editNetAmount);
-      if (!Array.isArray(editForm.items) || editForm.items.length === 0) { setError('Add at least one item'); return; }
-      if (editForm.items.some(it => !(it.productId || it.SKU))) { setError('Please select a product for each item'); return; }
-      if (!token) { setError('Not authenticated'); return; }
+      if (!editForm.items.length || editForm.items.some(item => !item.productId || Number(item.quantity) <= 0 || Number(item.perPiecePrice) <= 0)) {
+        setError('Every edited item needs a selected product, quantity, and selling price greater than zero.');
+        return;
+      }
+      if (editForm.items.some(item => Number(item.discount || 0) < 0 || Number(item.discount || 0) > Number(item.perPiecePrice) * Number(item.quantity))) {
+        setError('An item discount cannot be greater than that item’s subtotal.');
+        return;
+      }
+      const editSubtotalAfterItemDiscounts = editForm.items.reduce((sum, item) => sum + (Number(item.perPiecePrice) * Number(item.quantity)) - (Number(item.discount) || 0), 0);
+      if (globalDiscount < 0 || globalDiscount > editSubtotalAfterItemDiscounts || editNetAmount <= 0) {
+        setError('Invoice discount cannot exceed the subtotal after item discounts, and the sale total must remain above zero.');
+        return;
+      }
+      
+      const partialTotal = (editForm.paymentParts || []).reduce((sum, part) => sum + (Number(part.amount) || 0), 0);
+      const effectivePaid = editForm.paymentStatus === 'Partial Paid'
+        ? partialTotal
+        : ['Paid'].includes(editForm.paymentStatus) ? (Number(editForm.paidAmount) || 0) : 0;
+      let effectiveStatus = editForm.paymentStatus;
+      if (effectiveStatus === 'Partial Paid') {
+        if (effectivePaid <= 0) { setError('Enter at least one payment amount for a partial-paid sale.'); return null; }
+        if (effectivePaid >= editNetAmount) effectiveStatus = 'Paid';
+      }
+      if (effectiveStatus === 'Paid' && effectivePaid + 0.01 < editNetAmount) {
+        setError('For a Paid sale, the total received must cover the net sale amount. Use Partial Paid if a balance remains.');
+        return null;
+      }
+      const effectivePaymentParts = effectiveStatus === 'Unpaid' || effectiveStatus === 'Credit'
+        ? []
+        : (editForm.paymentParts || []).filter(part => Number(part.amount) > 0);
+      const editChangeAmount = Math.max(0, effectivePaid - editNetAmount);
       // Stock adjustments for edited items are handled on the server when updating the sale.
 
-      await API.put(`/sales/${editSale._id}`, {
+      const updateResponse = await API.put(`/sales/${editSale._id}`, {
         ...editForm,
-        discountAmount: totalDiscountAmount,
+        paymentStatus: effectiveStatus,
+        paidAmount: effectivePaid,
+        paymentParts: effectivePaymentParts,
+        discountAmount: globalDiscount,
         netAmount: editNetAmount,
-        cashAmount: editForm.paymentMethod === 'Cash' ? Number(editForm.paidAmount) || 0 : 0,
+        cashAmount: editForm.paymentMethod === 'Cash' ? effectivePaid : 0,
         changeAmount: editChangeAmount,
         paymentProofUrl: proofUrl,
         totalQuantity: editForm.items.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0),
         edited: true
-      }, { headers: { Authorization: `Bearer ${token}` } });
-      setEditSale(null);
+      }, {  });
+      const updatedSale = updateResponse.data?.sale || updateResponse.data;
+      if (closeDialog) setEditSale(null);
       setEditForm({ cashierName: '', customerName: '', customerContact: '', paymentMethod: 'Cash', paymentStatus: 'Unpaid', paidAmount: 0, discountAmount: 0, paymentParts: [], items: [] });
       setEditPaymentProofFile(null);
       // notify other windows and the admin header about the update
@@ -692,16 +780,21 @@ const SellerSaleEntry = () => {
         const notif = { id: editSale._id, sellerName: editSale.sellerName || '', cashierName: editForm.cashierName || editSale.sellerName || '', invoiceNumber: editSale._id?.substr(-6), updated: true, ts: Date.now(), type: 'updated', totalItems: Number(totalEdited) || 0 };
         try { notifySale(notif); } catch (e) { /* continue */ }
       } catch (e) { }
-      window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: editSale._id } }));
-      try { localStorage.setItem('sales:changed', String(Date.now())); } catch (e) { }
+      window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: editSale._id, tenantId: notificationTenantId } }));
+      try { localStorage.setItem(notificationStorageKey(notificationTenantId, 'sales', 'changed'), String(Date.now())); } catch (e) { }
       dispatch(fetchProducts());
       setSuccess('Sale updated successfully!');
       // Refresh recent sales with proper filtering
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      const res = await API.get(`/sales?sellerId=${payload.id}&limit=10`, { headers: { Authorization: `Bearer ${token}` } });
-      setRecentSales(Array.isArray(res.data) ? res.data.filter(s => (Number(s.totalQuantity) || Number(s.netAmount) || 0) > 0).slice(0, 10) : []);
+      const res = await API.get('/sales?limit=10', {  });
+      const refreshedSales = Array.isArray(res.data) ? res.data : [];
+      setRecentSales(refreshedSales.filter(s => (Number(s.totalQuantity) || Number(s.netAmount) || 0) > 0).slice(0, 10));
+      if (updatedSale?._id && !refreshedSales.some((sale) => sale._id === updatedSale._id)) {
+        setRecentSales((current) => [updatedSale, ...current].slice(0, 10));
+      }
+      return updatedSale;
     } catch (e) {
       setError(e.response?.data?.message || 'Failed to update sale');
+      return null;
     }
   };
 
@@ -721,26 +814,29 @@ const SellerSaleEntry = () => {
     const params = new URLSearchParams(window.location.search);
     const editId = params.get('edit');
     if (!editId) return;
+    if (!isAdmin && !isSeller) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
     (async () => {
       try {
-        const token = localStorage.getItem('token');
-        if (!token) return;
-        const res = await API.get(`/sales/${editId}`, { headers: { Authorization: `Bearer ${token}` } });
-        if (res?.data) {
+        const res = await API.get(`/sales/${editId}`, {  });
+        if (res?.data && canOpenSaleActions(res.data)) {
           openEdit(res.data);
           // remove edit param from URL so it doesn't re-open on reload
           try { window.history.replaceState({}, document.title, window.location.pathname); } catch (e) { }
         }
       } catch (e) {
-        // ignore
+        setError(e.response?.data?.message || 'You can only edit your own sales.');
       }
     })();
-  }, []);
+  }, [isAdmin, isSeller, currentUserId, storeUser]);
 
   // auto-adjust payment status in edit form based on paidAmount and net value
   useEffect(() => {
     const editNetAmount = editForm.items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) - (Number(i.discount) || 0)), 0) - (Number(editForm.discountAmount) || 0);
-    const paidVal = Number(editForm.paidAmount || 0);
+    const partialTotal = (editForm.paymentParts || []).reduce((sum, part) => sum + (Number(part.amount) || 0), 0);
+    const paidVal = editForm.paymentStatus === 'Partial Paid' ? partialTotal : Number(editForm.paidAmount || 0);
     let newStatus = editForm.paymentStatus;
 
     if (editNetAmount > 0) {
@@ -748,22 +844,27 @@ const SellerSaleEntry = () => {
         if (paidVal >= editNetAmount) newStatus = 'Paid';
       } else if (editForm.paymentStatus === 'Unpaid') {
         if (paidVal >= editNetAmount) newStatus = 'Paid';
+        else if (paidVal > 0) newStatus = 'Partial Paid';
       } else if (editForm.paymentStatus === 'Paid') {
         if (paidVal < editNetAmount) {
-          // If method is Cash, revert to Unpaid. For other methods, use Partial Paid.
-          newStatus = (editForm.paymentMethod === 'Cash' || paidVal <= 0) ? 'Unpaid' : 'Partial Paid';
+          newStatus = paidVal > 0 ? 'Partial Paid' : 'Unpaid';
         }
       }
     }
 
     if (newStatus !== editForm.paymentStatus) {
-      setEditForm(prev => ({ ...prev, paymentStatus: newStatus }));
+      setEditForm(prev => {
+        let parts = prev.paymentParts || [];
+        if (newStatus === 'Partial Paid' && parts.length === 0) {
+          const priorPaid = Number(prev.paidAmount) || 0;
+          parts = [{ amount: priorPaid > 0 ? String(priorPaid) : '', date: new Date().toISOString().split('T')[0] }];
+        }
+        return { ...prev, paymentStatus: newStatus, paymentParts: parts };
+      });
     }
-  }, [editForm.paidAmount, editForm.items, editForm.paymentStatus, editForm.paymentMethod, editForm.discountAmount]);
+  }, [editForm.paidAmount, editForm.paymentParts, editForm.items, editForm.paymentStatus, editForm.discountAmount]);
   const handleResendEmail = async (sale) => {
     try {
-      const token = localStorage.getItem('token');
-
       // Check if customer email exists, if not use admin email
       const customerEmail = sale.customerEmail || sale.customer?.email || '';
       const adminEmail = 'adilelectric17@gmail.com';
@@ -776,7 +877,6 @@ const SellerSaleEntry = () => {
       };
 
       const emailRes = await API.post(`/sales/${sale._id}/resend-email`, emailPayload, {
-        headers: { Authorization: `Bearer ${token}` },
         timeout: 90000 // 90 seconds timeout for email operations
       });
       const returnedSale = emailRes.data.sale || {};
@@ -787,8 +887,7 @@ const SellerSaleEntry = () => {
       const emailRecipient = customerEmail ? 'customer' : 'admin';
       setSuccess(`Email resent successfully to ${emailRecipient} (Paid: Rs. ${paid.toLocaleString()}, Change: Rs. ${change.toLocaleString()})${!customerEmail ? ' - Admin email used as fallback' : ''}`);
       // refresh recent sales
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      const res = await API.get(`/sales?sellerId=${payload.id}&limit=10`, { headers: { Authorization: `Bearer ${token}` } });
+      const res = await API.get('/sales?limit=10', {  });
       setRecentSales(Array.isArray(res.data) ? res.data.slice(0, 10) : []);
     } catch (e) {
       if (e.code === 'ECONNABORTED') {
@@ -865,9 +964,11 @@ const SellerSaleEntry = () => {
                   </Typography>
                   <Box sx={{ display: 'flex', gap: 1 }}>
                     <Tooltip title="Clear Cart">
-                      <IconButton size="small" onClick={() => setItems([{ productId: '', productName: '', SKU: '', brand: '', quantity: 0, perPiecePrice: 0, discount: 0, subtotal: 0 }])} disabled={items.length <= 1}>
-                        <ClearAllIcon fontSize="small" />
-                      </IconButton>
+                      <span>
+                        <IconButton size="small" onClick={() => setItems([{ productId: '', productName: '', SKU: '', brand: '', quantity: 0, perPiecePrice: 0, discount: 0, subtotal: 0 }])} disabled={items.length <= 1}>
+                          <ClearAllIcon fontSize="small" />
+                        </IconButton>
+                      </span>
                     </Tooltip>
                   </Box>
                 </Box>
@@ -1216,8 +1317,13 @@ const SellerSaleEntry = () => {
                         <Select
                           value={paymentStatus}
                           onChange={e => {
-                            setPaymentStatus(e.target.value);
-                            if (e.target.value === 'Partial Paid') {
+                            const nextStatus = e.target.value;
+                            setPaymentStatus(nextStatus);
+                            if (nextStatus === 'Credit' || nextStatus === 'Unpaid') {
+                              setPaidAmount(0);
+                              setPaymentParts([]);
+                            } else if (nextStatus === 'Partial Paid') {
+                              setPaidAmount(0);
                               setPaymentParts([{ amount: '', date: new Date().toISOString().split('T')[0] }]);
                             }
                           }}
@@ -1294,6 +1400,7 @@ const SellerSaleEntry = () => {
                               {idx === paymentParts.length - 1 && (
                                 <Tooltip title="Add Another Payment">
                                   <IconButton
+                                    type="button"
                                     color="primary"
                                     size="small"
                                     onClick={() => setPaymentParts([...paymentParts, { amount: '', date: new Date().toISOString().split('T')[0] }])}
@@ -1473,7 +1580,7 @@ const SellerSaleEntry = () => {
                     variant="outlined"
                     color="secondary"
                     size="large"
-                    disabled={submitting}
+                    disabled={submitting || !canCreateSale}
                     startIcon={<PrintIcon />}
                     sx={{ flex: 1, py: 1.5, borderRadius: 2, fontWeight: 600 }}
                   >
@@ -1488,7 +1595,7 @@ const SellerSaleEntry = () => {
                     startIcon={<SaveIcon />}
                     sx={{ flex: 1, py: 1.5, borderRadius: 2, fontWeight: 600 }}
                   >
-                    {submitting ? 'Saving...' : 'Save Sale'}
+                    {submitting ? 'Saving...' : canCreateSale ? 'Save Sale' : 'Sale creation not permitted'}
                   </Button>
                 </Box>
               </Box>
@@ -1531,7 +1638,7 @@ const SellerSaleEntry = () => {
                       }}>
                         <PrintIcon fontSize="small" />
                       </IconButton>
-                      <IconButton edge="end" aria-label="edit" size="small" color="primary" onClick={(e) => { e.currentTarget.blur(); openEdit(s); }}><EditIcon fontSize="small" /></IconButton>
+                      {canOpenSaleActions(s) && <IconButton edge="end" aria-label="edit" size="small" color="primary" onClick={(e) => { e.stopPropagation(); e.currentTarget.blur(); openEdit(s); }}><EditIcon fontSize="small" /></IconButton>}
                       {/* Resend Email */}
                       <IconButton edge="end" aria-label="resend-email" size="small" color="primary" onClick={(e) => { e.stopPropagation(); handleResendEmail(s); }}>
                         <EmailIcon fontSize="small" />
@@ -1540,6 +1647,7 @@ const SellerSaleEntry = () => {
                   ) : null}>
 
                   <ListItemText
+                    disableTypography
                     primary={
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                         <Typography
@@ -1617,7 +1725,16 @@ const SellerSaleEntry = () => {
                           const hasRefunds = (s.refunds || []).length > 0;
                           const hasWarrantyClaims = (s.warrantyClaims || []).length > 0;
                           const isEdited = s.edited || hasRefunds || hasWarrantyClaims;
-                          return isEdited && <Chip label="Edited" size="small" color="primary" sx={{ height: 22 }} />;
+                          if (!isEdited) return null;
+                          const editedAt = s.editedAt || s.updatedAt;
+                          const tooltipText = s.edited && editedAt
+                            ? `Sale edited on ${new Date(editedAt).toLocaleString()}`
+                            : s.edited ? 'This sale has been edited' : 'Refund or warranty activity exists for this sale';
+                          return (
+                            <Tooltip title={tooltipText}>
+                              <Chip label="Edited" size="small" color="primary" sx={{ height: 22 }} />
+                            </Tooltip>
+                          );
                         })()}
                         {/* Email status indicator */}
                         {s.emailStatus === 'sent' && (
@@ -1632,8 +1749,12 @@ const SellerSaleEntry = () => {
                       </Box>
                     }
                     secondary={
-                      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                        {s.items.map(i => {
+                      <Box sx={{ mt: 0.5 }}>
+                        <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
+                          Customer: {s.customerName || 'Walk-in customer'}
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          {s.items.map(i => {
                           const origQty = Number(i.quantity) || 0;
                           let refunded = 0;
                           (s.refunds || []).forEach(r => {
@@ -1645,8 +1766,9 @@ const SellerSaleEntry = () => {
                           });
                           const remaining = origQty - refunded;
                           return `${i.productName} x${remaining}${refunded ? ` (-${refunded} ref)` : ''}`;
-                        }).join(', ')}
-                      </Typography>
+                          }).join(', ')}
+                        </Typography>
+                      </Box>
                     }
                   />
                   {isMobile && (
@@ -1665,7 +1787,7 @@ const SellerSaleEntry = () => {
                       }}>
                         <PrintIcon fontSize="small" />
                       </IconButton>
-                      <IconButton aria-label="edit" size="small" color="primary" onClick={(e) => { e.currentTarget.blur(); openEdit(s); }}><EditIcon fontSize="small" /></IconButton>
+                      {canOpenSaleActions(s) && <IconButton aria-label="edit" size="small" color="primary" onClick={(e) => { e.stopPropagation(); e.currentTarget.blur(); openEdit(s); }}><EditIcon fontSize="small" /></IconButton>}
                       <IconButton aria-label="resend-email" size="small" color="primary" onClick={(e) => { e.stopPropagation(); handleResendEmail(s); }}>
                         <EmailIcon fontSize="small" />
                       </IconButton>
@@ -1688,12 +1810,18 @@ const SellerSaleEntry = () => {
                   <IconButton
                     onClick={async () => {
                       if (!editSale) return;
-                      // First save the changes
-                      await saveEdit();
-                      // Then print the invoice
-                      const html = generateInvoiceHTML(editSale, products);
                       const w = window.open('', '_blank');
-                      if (!w || !w.document) { alert('Popup blocked. Please allow popups or use the browser print.'); return; }
+                      const updatedSale = await saveEdit();
+                      if (!updatedSale) {
+                        if (w && !w.closed) w.close();
+                        return;
+                      }
+                      const html = generateInvoiceHTML(updatedSale, products);
+                      if (!w || !w.document) {
+                        setPrintPreviewHtml(html);
+                        setPrintPreviewOpen(true);
+                        return;
+                      }
                       w.document.write(html);
                       w.document.close();
                       setTimeout(() => w.print(), 250);
@@ -1708,9 +1836,10 @@ const SellerSaleEntry = () => {
                     onClick={async () => {
                       if (!editSale) return;
                       // First save the changes
-                      await saveEdit();
+                      const updatedSale = await saveEdit();
+                      if (!updatedSale) return;
                       // Then send the email
-                      handleResendEmail(editSale);
+                      handleResendEmail(updatedSale);
                     }}
                     sx={{ color: 'white' }}
                   >
@@ -1808,13 +1937,18 @@ const SellerSaleEntry = () => {
                             value={editForm.paymentStatus || 'Unpaid'}
                             onChange={e => {
                               const newStatus = e.target.value;
-                              setEditForm(prev => ({
-                                ...prev,
-                                paymentStatus: newStatus,
-                                paymentParts: newStatus === 'Partial Paid' && prev.paymentParts.length === 0
-                                  ? [{ amount: '', date: new Date().toISOString().split('T')[0] }]
-                                  : prev.paymentParts
-                              }));
+                              setEditForm(prev => {
+                                if (newStatus === 'Credit' || newStatus === 'Unpaid') {
+                                  return { ...prev, paymentStatus: newStatus, paidAmount: 0, paymentParts: [] };
+                                }
+                                if (newStatus === 'Partial Paid') {
+                                  const parts = (prev.paymentParts || []).length
+                                    ? prev.paymentParts
+                                    : [{ amount: Number(prev.paidAmount) > 0 ? String(prev.paidAmount) : '', date: new Date().toISOString().split('T')[0] }];
+                                  return { ...prev, paymentStatus: newStatus, paymentParts: parts, paidAmount: parts.reduce((sum, part) => sum + (Number(part.amount) || 0), 0) };
+                                }
+                                return { ...prev, paymentStatus: newStatus };
+                              });
                             }}
                             label="Payment Status"
                           >
@@ -1889,6 +2023,7 @@ const SellerSaleEntry = () => {
                                 {idx === (editForm.paymentParts || []).length - 1 && (
                                   <Tooltip title="Add Another Payment">
                                     <IconButton
+                                      type="button"
                                       color="primary"
                                       size="small"
                                       onClick={() => {
@@ -2437,7 +2572,7 @@ const SellerSaleEntry = () => {
             </DialogContent>
             <DialogActions sx={{ p: 2 }}>
               <Button onClick={() => setEditSale(null)}>Cancel</Button>
-              <Button
+              {canClaimWarranty && <Button
                 color="warning"
                 onClick={() => {
                   if (!editSale) return;
@@ -2459,7 +2594,9 @@ const SellerSaleEntry = () => {
                       SKU: i.SKU || '',
                       productName: i.productName,
                       maxQty: Number(i.quantity) || 0,
+                      availableStock: Math.max(0, Number(prod?.totalPieces) || 0),
                       qty: 0,
+                      externalUnitCost: '',
                       warrantyUntil,
                       underWarranty
                     };
@@ -2470,12 +2607,17 @@ const SellerSaleEntry = () => {
                   }
                   setWarrantyItems(prepared);
                   setWarrantyReason('');
+                  setWarrantyExpectedDate('');
+                  setWarrantyFulfillmentMode('wait-company');
+                  setWarrantyExternalShopName('');
+                  setWarrantySlipHtml('');
+                  setWarrantyError('');
                   setWarrantyModalOpen(true);
                 }}
               >
                 Claim Warranty
-              </Button>
-              <Button
+              </Button>}
+              {canProcessRefund && <Button
                 color="error"
                 onClick={() => {
                   // prepare refund items from editSale (account for previous refunds)
@@ -2514,12 +2656,13 @@ const SellerSaleEntry = () => {
                   }
                   setRefundItems(prepared);
                   setRefundReason('');
+                  setRefundMethod('');
                   setRefundModalOpen(true);
                 }}
               >
                 Refund
-              </Button>
-              <Button variant="contained" onClick={saveEdit} color="primary">Save Changes</Button>
+              </Button>}
+              {canEditSale(editSale) && <Button variant="contained" onClick={saveEdit} color="primary">Save Changes</Button>}
             </DialogActions>
           </Dialog>
 
@@ -2554,7 +2697,7 @@ const SellerSaleEntry = () => {
                         fullWidth
                         type="number"
                         label="Refund Qty"
-                        value={ri.qty}
+                        value={ri.qty === 0 ? '' : ri.qty}
                         onChange={e => {
                           let v = Number(e.target.value);
                           if (isNaN(v)) v = 0;
@@ -2604,9 +2747,20 @@ const SellerSaleEntry = () => {
                 </Paper>
               ))}
 
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 3, mb: 1, fontWeight: 600 }}>
-                Refund Reason (optional):
-              </Typography>
+              <TextField
+                select
+                required
+                fullWidth
+                label="Refund method"
+                value={refundMethod}
+                onChange={e => setRefundMethod(e.target.value)}
+                helperText="Cash/Bank refunds are limited to what the customer paid. Customer Credit reduces any amount due first; extra credit is tracked as a liability."
+                sx={{ mt: 2 }}
+              >
+                <MenuItem value="Cash">Cash</MenuItem>
+                <MenuItem value="Bank">Bank</MenuItem>
+                <MenuItem value="Customer Credit">Customer Credit</MenuItem>
+              </TextField>
               <TextField
                 fullWidth
                 label="Reason (optional)"
@@ -2615,6 +2769,7 @@ const SellerSaleEntry = () => {
                 multiline
                 rows={3}
                 variant="outlined"
+                sx={{ mt: 2 }}
               />
             </DialogContent>
             <DialogActions sx={{ p: 2, bgcolor: darkMode ? '#1e1e1e' : '#f5f5f5' }}>
@@ -2625,8 +2780,7 @@ const SellerSaleEntry = () => {
                 onClick={async () => {
                   try {
                     if (!editSale) { alert('No sale selected'); return; }
-                    const token = localStorage.getItem('token');
-                    const saleRes = await API.get(`/sales/${editSale._id}`, { headers: { Authorization: `Bearer ${token}` } });
+                    const saleRes = await API.get(`/sales/${editSale._id}`, {  });
                     const dbSale = saleRes.data;
                     const origMap = new Map();
                     (dbSale.items || []).forEach(it => { origMap.set(String(it.productId || it._id || ''), Number(it.quantity) || 0); });
@@ -2649,17 +2803,20 @@ const SellerSaleEntry = () => {
                       alert('No refundable quantity selected');
                       return;
                     }
-                    const res = await API.post(`/sales/${editSale._id}/refund`, { items: payloadItems, reason: refundReason || 'Refund by seller' }, { headers: { Authorization: `Bearer ${token}` } });
+                    if (!refundMethod) {
+                      alert('Select a refund method');
+                      return;
+                    }
+                    const res = await API.post(`/sales/${editSale._id}/refund`, { items: payloadItems, reason: refundReason || 'Refund by seller', refundMethod }, {  });
                     if (res.data && res.data.success) {
                       try { window.dispatchEvent(new CustomEvent('products:changed')); } catch (e) { }
-                      try { window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: editSale._id } })); } catch (e) { }
+                      try { window.dispatchEvent(new CustomEvent('sales:changed', { detail: { id: editSale._id, tenantId: notificationTenantId } })); } catch (e) { }
                       setRefundModalOpen(false);
                       setRefundItems([]);
                       setEditSale(null);
                       // refresh recent sales
                       try {
-                        const payload = JSON.parse(atob(token.split('.')[1]));
-                        const r = await API.get(`/sales?sellerId=${payload.id}&limit=10`, { headers: { Authorization: `Bearer ${token}` } });
+                        const r = await API.get('/sales?limit=10', {  });
                         setRecentSales(Array.isArray(r.data) ? (r.data.filter(s => (Number(s.totalQuantity) || Number(s.netAmount) || 0) > 0).slice(0, 10)) : []);
                       } catch (e) { }
                     } else {
@@ -2678,22 +2835,32 @@ const SellerSaleEntry = () => {
           <Dialog open={warrantyModalOpen} onClose={() => setWarrantyModalOpen(false)} maxWidth="md" fullWidth>
             <DialogTitle sx={{ bgcolor: 'warning.main', color: 'white' }}>Claim Warranty</DialogTitle>
             <DialogContent sx={{ p: 3 }}>
+              {warrantyError && (
+                <Box role="alert" sx={{ mb: 2, p: 1.5, bgcolor: darkMode ? '#3d2423' : '#ffebee', borderRadius: 1, borderLeft: '4px solid #d32f2f' }}>
+                  <Typography color="error" sx={{ fontWeight: 500 }}>{warrantyError}</Typography>
+                </Box>
+              )}
+              {warrantySlipHtml ? (
+                <Alert severity="success">Warranty claim recorded. The slip explains whether the replacement is waiting, issued from StockFlow inventory, or sourced from another shop.</Alert>
+              ) : <>
               <Typography variant="body1" sx={{ mb: 2, fontWeight: 600 }}>
-                Select quantities to claim under warranty for eligible items. Stock will be reduced accordingly.
+                Choose how the customer will receive the replacement. The company warranty request will be recorded for all three options.
               </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1, fontWeight: 600 }}>
-                Reason (optional):
-              </Typography>
-              <TextField
-                fullWidth
-                label="Reason (optional)"
-                value={warrantyReason || ''}
-                onChange={e => setWarrantyReason(e.target.value)}
-                multiline
-                rows={3}
-                variant="outlined"
-                sx={{ mb: 3 }}
-              />
+              <RadioGroup value={warrantyFulfillmentMode} onChange={event => setWarrantyFulfillmentMode(event.target.value)} sx={{ mb: 2 }}>
+                <FormControlLabel value="own-stock" control={<Radio />} label="Give the customer a replacement from our stock now" />
+                <FormControlLabel value="wait-company" control={<Radio />} label="Wait for the company's replacement; give the customer a dated slip" />
+                <FormControlLabel value="external-shop" control={<Radio />} label="Buy from another shop and give it to the customer now" />
+              </RadioGroup>
+              {warrantyFulfillmentMode === 'wait-company' && <TextField
+                fullWidth type="date" label="Expected customer collection date" required value={warrantyExpectedDate}
+                onChange={e => setWarrantyExpectedDate(e.target.value)}
+                InputLabelProps={{ shrink: true }} sx={{ mb: 2 }}
+              />}
+              {warrantyFulfillmentMode === 'external-shop' && <TextField
+                fullWidth required label="Other shop name" value={warrantyExternalShopName}
+                onChange={e => setWarrantyExternalShopName(e.target.value)} inputProps={{ maxLength: 160 }} sx={{ mb: 2 }}
+              />}
+              <TextField fullWidth label="Reason (optional)" value={warrantyReason || ''} onChange={e => setWarrantyReason(e.target.value)} multiline rows={2} variant="outlined" sx={{ mb: 3 }} />
               {warrantyItems.map((it, idx) => (
                 <Paper
                   key={`${it.productId || it.SKU || idx}`}
@@ -2705,6 +2872,7 @@ const SellerSaleEntry = () => {
                       <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>{it.productName || it.SKU || 'Product'}</Typography>
                       <Typography variant="body2" color="text.secondary">
                         Max Claimable: {it.maxQty}
+                        {warrantyFulfillmentMode === 'own-stock' && ` | Available now: ${it.availableStock} pcs`}
                         {it.warrantyUntil && ` | Valid until: ${new Date(it.warrantyUntil).toLocaleDateString()}`}
                       </Typography>
                     </Grid>
@@ -2739,16 +2907,36 @@ const SellerSaleEntry = () => {
                         size="small"
                       />
                     </Grid>
+                    {warrantyFulfillmentMode === 'external-shop' && <Grid item xs={12}>
+                      <TextField
+                        fullWidth type="number" label="Price paid per piece at other shop (Rs.)"
+                        value={it.externalUnitCost || ''}
+                        onChange={event => setWarrantyItems(previous => previous.map((row, rowIndex) => rowIndex === idx ? { ...row, externalUnitCost: event.target.value } : row))}
+                        inputProps={{ min: 0.01, step: '0.01' }}
+                      />
+                    </Grid>}
                   </Grid>
                 </Paper>
               ))}
+              </>}
             </DialogContent>
             <DialogActions sx={{ p: 2, bgcolor: darkMode ? '#1e1e1e' : '#f5f5f5' }}>
-              <Button onClick={() => setWarrantyModalOpen(false)}>Cancel</Button>
-              <Button
+              <Button onClick={() => setWarrantyModalOpen(false)}>{warrantySlipHtml ? 'Done' : 'Cancel'}</Button>
+              {warrantySlipHtml ? <Button variant="contained" onClick={() => {
+                const printWindow = window.open('', '_blank');
+                if (!printWindow) { setWarrantyError('Popup blocked. Allow popups to print the warranty slip.'); return; }
+                printWindow.document.write(warrantySlipHtml);
+                printWindow.document.close();
+                printWindow.onload = () => { printWindow.focus(); printWindow.print(); };
+              }}>Print warranty slip</Button> : <Button
                 variant="contained"
                 color="warning"
+                disabled={
+                  (warrantyFulfillmentMode === 'wait-company' && !warrantyExpectedDate) ||
+                  (warrantyFulfillmentMode === 'external-shop' && (!warrantyExternalShopName.trim() || warrantyItems.some(item => Number(item.qty) > 0 && !(Number(item.externalUnitCost) > 0))))
+                }
                 onClick={async () => {
+                  let slipWindow = null;
                   try {
                     if (!editSale) {
                       alert('No sale selected');
@@ -2759,27 +2947,57 @@ const SellerSaleEntry = () => {
                       .map(i => ({
                         productId: i.productId,
                         SKU: i.SKU,
-                        quantity: Number(i.qty)
+                        quantity: Number(i.qty),
+                        externalUnitCost: Number(i.externalUnitCost) || 0
                       }));
                     if (!toSend.length) {
-                      alert('Please enter at least one quantity to claim.');
+                      setWarrantyError('Please enter at least one quantity to claim.');
                       return;
                     }
-                    const token = localStorage.getItem('token');
-                    await API.post(
+                    setWarrantyError('');
+                    // Open synchronously during the click gesture so browsers
+                    // do not block the print window after the API request.
+                    slipWindow = window.open('', '_blank');
+                    const result = await API.post(
                       `/sales/${editSale._id}/warranty-claim`,
-                      { items: toSend, reason: warrantyReason },
-                      { headers: { Authorization: `Bearer ${token}` } }
+                      {
+                        items: toSend,
+                        reason: warrantyReason,
+                        fulfillmentMethod: warrantyFulfillmentMode,
+                        expectedPickupAt: warrantyExpectedDate || undefined,
+                        externalShopName: warrantyExternalShopName.trim() || undefined
+                      }
                     );
-                    setWarrantyModalOpen(false);
-                    setSuccess('Warranty claim processed successfully.');
+                    let businessProfile = {};
+                    try {
+                      const profileResponse = await API.get('/business/profile');
+                      businessProfile = profileResponse.data?.profile || profileResponse.data?.businessProfile || profileResponse.data?.business || profileResponse.data || {};
+                    } catch { /* cached business details are used if the profile request is unavailable */ }
+                    const updatedSale = result.data?.sale || editSale;
+                    const savedClaim = updatedSale.warrantyClaims?.[updatedSale.warrantyClaims.length - 1] || {};
+                    const slipHtml = generateWarrantySlipHTML({ sale: updatedSale, claim: savedClaim, businessProfile });
+                    setWarrantySlipHtml(slipHtml);
+                    if (slipWindow && !slipWindow.closed) {
+                      slipWindow.document.open();
+                      slipWindow.document.write(slipHtml);
+                      slipWindow.document.close();
+                      setTimeout(() => { slipWindow.focus(); slipWindow.print(); }, 300);
+                    } else {
+                      setWarrantyError('Claim saved. Your browser blocked automatic printing; use Print warranty slip in this window.');
+                    }
+                    window.dispatchEvent(new CustomEvent('sales:changed'));
+                    if (slipWindow && !slipWindow.closed) setWarrantyError('');
+                    setSuccess(warrantyFulfillmentMode === 'wait-company'
+                      ? 'Warranty claim recorded. The customer is waiting for the company replacement.'
+                      : 'Warranty claim recorded and replacement issued to the customer.');
                   } catch (e) {
-                    setError(e.response?.data?.message || e.response?.data?.error || 'Failed to process warranty claim');
+                    if (slipWindow && !slipWindow.closed) slipWindow.close();
+                    setWarrantyError(e.response?.data?.message || e.response?.data?.error || e.message || 'Failed to process warranty claim');
                   }
                 }}
               >
                 Process Claim
-              </Button>
+              </Button>}
             </DialogActions>
           </Dialog>
 

@@ -338,6 +338,9 @@ const CustomerStatement = () => {
                 } else if (entry.type === 'Payment' || entry.transactionType === 'Payment') {
                   statusLabel = 'Received';
                   statusColor = 'info';
+                } else if (entry.transactionType === 'Bad Debt Write-Off') {
+                  statusLabel = 'Written Off';
+                  statusColor = 'warning';
                 }
 
                 return (
@@ -351,7 +354,7 @@ const CustomerStatement = () => {
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                         {entry.isDebit ? <ReceiptIcon fontSize="small" color="action" /> : <FileDownloadIcon fontSize="small" color="success" />}
                         <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                          {entry.reference || 'Manual Entry'}
+                          {entry.reference || (entry.transactionType === 'Bad Debt Write-Off' ? 'Bad Debt Write-Off' : 'Manual Entry')}
                         </Typography>
                       </Box>
                     </TableCell>

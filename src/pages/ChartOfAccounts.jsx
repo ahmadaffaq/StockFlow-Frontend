@@ -2,7 +2,8 @@ import React, { useEffect, useState, useCallback } from 'react';
 import {
   Box, Typography, Paper, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, Grid, CircularProgress, Alert, Chip, Divider,
-  IconButton, Tooltip, TextField, InputAdornment
+  IconButton, Tooltip, TextField, InputAdornment, Dialog, DialogTitle,
+  DialogContent, TablePagination
 } from '@mui/material';
 import { useDarkMode } from '../context/DarkModeContext';
 import API from '../api/api';
@@ -16,6 +17,27 @@ const ChartOfAccounts = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedAccount, setSelectedAccount] = useState(null);
+  const [ledgerRows, setLedgerRows] = useState([]);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerError, setLedgerError] = useState('');
+  const [ledgerPage, setLedgerPage] = useState(0);
+
+  const openAccountLedger = async (account) => {
+    setSelectedAccount(account);
+    setLedgerRows([]);
+    setLedgerError('');
+    setLedgerPage(0);
+    setLedgerLoading(true);
+    try {
+      const response = await API.get(`/accounting/ledger/${account._id}`);
+      setLedgerRows(Array.isArray(response.data) ? response.data : []);
+    } catch (requestError) {
+      setLedgerError(requestError.response?.data?.message || 'Could not load account ledger.');
+    } finally {
+      setLedgerLoading(false);
+    }
+  };
 
   const fetchAccounts = useCallback(async () => {
     setLoading(true);
@@ -111,11 +133,11 @@ const ChartOfAccounts = () => {
                       />
                     </TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>
-                      Rs. {(account.balance || 0).toLocaleString()}
+                      Rs. {(Number(account.balance) || 0).toLocaleString()}
                     </TableCell>
                     <TableCell align="center">
                       <Tooltip title="View Ledger">
-                        <IconButton color="primary">
+                        <IconButton color="primary" aria-label={`View ledger for ${account.name}`} onClick={() => openAccountLedger(account)}>
                           <VisibilityIcon />
                         </IconButton>
                       </Tooltip>
@@ -133,6 +155,30 @@ const ChartOfAccounts = () => {
           </TableContainer>
         )}
       </Paper>
+      <Dialog open={Boolean(selectedAccount)} onClose={() => setSelectedAccount(null)} fullWidth maxWidth="lg">
+        <DialogTitle>{selectedAccount?.name} · Account Ledger</DialogTitle>
+        <DialogContent dividers>
+          {ledgerError && <Alert severity="error" sx={{ mb: 2 }}>{ledgerError}</Alert>}
+          {ledgerLoading ? <Box sx={{ display: 'grid', placeItems: 'center', p: 5 }}><CircularProgress /></Box> : (
+            <TableContainer>
+              <Table size="small">
+                <TableHead><TableRow><TableCell>Date</TableCell><TableCell>Description</TableCell><TableCell align="right">Debit</TableCell><TableCell align="right">Credit</TableCell><TableCell align="right">Running balance</TableCell></TableRow></TableHead>
+                <TableBody>
+                  {ledgerRows.slice(ledgerPage * 10, ledgerPage * 10 + 10).map((entry, index) => <TableRow key={entry._id || index}>
+                    <TableCell>{entry.transactionDate ? new Date(entry.transactionDate).toLocaleString() : '—'}</TableCell>
+                    <TableCell>{entry.description || '—'}</TableCell>
+                    <TableCell align="right">{Number(entry.debit) ? `Rs. ${Number(entry.debit).toLocaleString()}` : '—'}</TableCell>
+                    <TableCell align="right">{Number(entry.credit) ? `Rs. ${Number(entry.credit).toLocaleString()}` : '—'}</TableCell>
+                    <TableCell align="right">Rs. {(Number(entry.runningBalance) || 0).toLocaleString()}</TableCell>
+                  </TableRow>)}
+                  {!ledgerRows.length && !ledgerError && <TableRow><TableCell colSpan={5} align="center">No ledger transactions for this account.</TableCell></TableRow>}
+                </TableBody>
+              </Table>
+              <TablePagination component="div" count={ledgerRows.length} page={ledgerPage} onPageChange={(_event, page) => setLedgerPage(page)} rowsPerPage={10} rowsPerPageOptions={[]} />
+            </TableContainer>
+          )}
+        </DialogContent>
+      </Dialog>
     </Box>
   );
 };

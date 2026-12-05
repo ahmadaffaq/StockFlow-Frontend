@@ -12,17 +12,25 @@ import {
   Grid,
   useTheme,
   useMediaQuery,
-  Alert
+  Alert,
+  IconButton,
+  InputAdornment
 } from '@mui/material';
 import BusinessIcon from '@mui/icons-material/Business';
+import VisibilityIcon from '@mui/icons-material/Visibility';
+import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
 import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
 
 const CreateSeller = () => {
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [shopName, setShopName] = useState('');
   const [sellingPoint, setSellingPoint] = useState('');
+  const [sellerAddress, setSellerAddress] = useState('');
+  const [sellerPhone, setSellerPhone] = useState('');
   const [productCategory, setProductCategory] = useState('');
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
@@ -33,23 +41,29 @@ const CreateSeller = () => {
   const handleCreate = async (e) => {
     e.preventDefault();
     try {
-      await API.post('/auth/register', {
+      await API.post('/users/staff', {
         username,
+        email,
         password,
-        role: 'staff',
         shopName,
         sellingPoint,
+        address: sellerAddress,
+        phone: sellerPhone,
         productCategory
       });
-      setSuccess('Seller created successfully!');
+      setSuccess('Staff account created successfully.');
       setUsername('');
+      setEmail('');
       setPassword('');
+      setShowPassword(false);
       setShopName('');
       setSellingPoint('');
+      setSellerAddress('');
+      setSellerPhone('');
       setProductCategory('');
       setError('');
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to create seller');
+      setError(err.response?.data?.message || 'Failed to create staff account.');
       setSuccess('');
     }
   };
@@ -89,10 +103,10 @@ const CreateSeller = () => {
                     backgroundClip: 'text'
                   }}
                 >
-                  Create Seller Account
+                  Create Staff Account
                 </Typography>
                 <Typography variant="body2" sx={{ fontSize: { xs: '0.875rem', md: '1rem' }, color: darkMode ? 'rgba(255, 255, 255, 0.7)' : 'text.secondary' }}>
-                  Add seller details to manage sales and inventory.
+                  Add a staff account for this business.
                 </Typography>
               </Box>
             </Box>
@@ -119,7 +133,7 @@ const CreateSeller = () => {
                   }}>
                     <CardContent sx={{ p: { xs: 2, md: 3 } }}>
                       <Typography variant="h6" fontWeight={600} sx={{ mb: 2 }}>
-                        Seller Details
+                        Staff Details
                       </Typography>
                       <Grid container spacing={2}>
                         <Grid item xs={12}>
@@ -129,10 +143,15 @@ const CreateSeller = () => {
                           <TextField label="Username" fullWidth value={username} onChange={e => setUsername(e.target.value)} required variant="outlined" size={isMobile ? 'small' : 'medium'} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
                         </Grid>
                         <Grid item xs={12} sm={6}>
-                          <TextField label="Password" type="password" fullWidth value={password} onChange={e => setPassword(e.target.value)} required variant="outlined" size={isMobile ? 'small' : 'medium'} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
+                          <TextField label="Email" type="email" fullWidth value={email} onChange={e => setEmail(e.target.value)} required variant="outlined" size={isMobile ? 'small' : 'medium'} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
+                        </Grid>
+                        <Grid item xs={12}>
+                          <TextField label="Password" type={showPassword ? 'text' : 'password'} inputProps={{ minLength: 12, maxLength: 72 }} helperText="Use at least 12 characters." fullWidth value={password} onChange={e => setPassword(e.target.value)} required variant="outlined" size={isMobile ? 'small' : 'medium'} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} InputProps={{ endAdornment: <InputAdornment position="end"><IconButton aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(value => !value)} edge="end">{showPassword ? <VisibilityOffIcon /> : <VisibilityIcon />}</IconButton></InputAdornment> }} />
                         </Grid>
                         <Grid item xs={12}>
                           <TextField label="Selling Point" fullWidth value={sellingPoint} onChange={e => setSellingPoint(e.target.value)} required variant="outlined" size={isMobile ? 'small' : 'medium'} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
+                          <TextField label="Seller / store address" fullWidth multiline minRows={2} value={sellerAddress} onChange={e => setSellerAddress(e.target.value)} variant="outlined" size={isMobile ? 'small' : 'medium'} sx={{ mt: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }} helperText="Printed on invoices for sales made by this seller." />
+                          <TextField label="Seller contact number" type="tel" fullWidth value={sellerPhone} onChange={e => setSellerPhone(e.target.value)} variant="outlined" size={isMobile ? 'small' : 'medium'} sx={{ mt: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }} helperText="Optional. Printed on this seller's invoices." />
                         </Grid>
                         <Grid item xs={12}>
                           <TextField label="Product Selling Category" fullWidth value={productCategory} onChange={e => setProductCategory(e.target.value)} required variant="outlined" size={isMobile ? 'small' : 'medium'} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
@@ -157,7 +176,7 @@ const CreateSeller = () => {
                     },
                     transition: 'all 0.3s ease'
                   }}>
-                    Create Seller
+                    Create Staff Account
                   </Button>
                 </Grid>
               </Grid>

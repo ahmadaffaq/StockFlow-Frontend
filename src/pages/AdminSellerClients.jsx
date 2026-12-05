@@ -46,12 +46,7 @@ const AdminSellerClients = () => {
     setLoading(true);
     setError(null);
     try {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        setError('Authentication token not found. Please log in.');
-        return;
-      }
-      const res = await API.get('/users/sellers', { headers: { Authorization: `Bearer ${token}` } });
+      const res = await API.get('/users/sellers', {  });
       setSellers(Array.isArray(res.data) ? res.data : []);
     } catch (e) {
       const errorMsg = e.response?.data?.message || e.message || 'Failed to fetch sellers. Please try again.';
@@ -118,7 +113,6 @@ const AdminSellerClients = () => {
   };
 
   const generatePrintHTML = async () => {
-    const token = localStorage.getItem('token');
     const dateRange = startDate || endDate
       ? `From: ${startDate || 'All time'} To: ${endDate || 'Now'}`
       : 'All Sellers';
@@ -134,7 +128,6 @@ const AdminSellerClients = () => {
       try {
         console.log(`Fetching sales for seller: ${seller.username} (${seller._id})`);
         const salesRes = await API.get(`/sales?sellerId=${seller._id}`, {
-          headers: { Authorization: `Bearer ${token}` },
         });
 
         const allSales = Array.isArray(salesRes.data) ? salesRes.data : [];
@@ -443,15 +436,8 @@ const AdminSellerClients = () => {
   const fetchSellerDetails = useCallback(async (seller) => {
     setLoadingSellerDetail(true);
     try {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        setError('Authentication token not found. Please log in.');
-        return;
-      }
-
       // Fetch all sales for this seller
       const salesRes = await API.get(`/sales?sellerId=${seller._id}`, {
-        headers: { Authorization: `Bearer ${token}` },
       });
       const allSales = Array.isArray(salesRes.data) ? salesRes.data : [];
 
