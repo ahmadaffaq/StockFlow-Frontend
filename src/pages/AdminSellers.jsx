@@ -1,6 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Avatar, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, List, ListItem, ListItemAvatar, ListItemText, Paper, Snackbar, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, Avatar, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, Paper, Snackbar, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
+import SearchIcon from '@mui/icons-material/Search';
+import EmailOutlinedIcon from '@mui/icons-material/EmailOutlined';
+import PhoneOutlinedIcon from '@mui/icons-material/PhoneOutlined';
+import StorefrontOutlinedIcon from '@mui/icons-material/StorefrontOutlined';
+import PointOfSaleOutlinedIcon from '@mui/icons-material/PointOfSaleOutlined';
+import CategoryOutlinedIcon from '@mui/icons-material/CategoryOutlined';
+import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined';
 import ManageAccountsIcon from '@mui/icons-material/ManageAccounts';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
@@ -19,6 +26,14 @@ const AdminSellers = () => {
   const [permissions, setPermissions] = useState(createDefaultStaffPermissions);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
+  const [search, setSearch] = useState('');
+
+  const visibleStaff = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    if (!term) return staff;
+    return staff.filter(member => [member.username, member.name, member.email, member.shopName, member.sellingPoint, member.phone, member.address, member.productCategory]
+      .some(value => String(value || '').toLowerCase().includes(term)));
+  }, [staff, search]);
 
   const openEdit = (member) => {
     setEditingStaff(member);
@@ -127,22 +142,81 @@ const AdminSellers = () => {
         <Button component={Link} to="/admin/create-seller" variant="contained" startIcon={<PersonAddIcon />}>Create staff</Button>
       </Box>
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-      <Paper>
-        {loading ? <Box sx={{ display: 'grid', placeItems: 'center', p: 5 }}><CircularProgress /></Box> : (
-          <List>
-            {staff.map((member, index) => (
-              <ListItem key={member._id || member.id || member.username || index} divider={index < staff.length - 1} secondaryAction={<Box sx={{ display: 'flex', gap: { xs: 0, sm: 1 }, flexWrap: 'wrap', justifyContent: 'flex-end' }}><Button size="small" startIcon={<EditOutlinedIcon />} onClick={() => openEdit(member)}>Edit</Button><Button size="small" startIcon={<ManageAccountsIcon />} onClick={() => openPermissions(member)}>Permissions</Button><Button size="small" color="error" startIcon={<DeleteOutlineIcon />} onClick={() => { setError(''); setDeleteTarget(member); }}>Delete</Button></Box>}>
-                <ListItemAvatar><Avatar>{member.username?.[0]?.toUpperCase() || 'S'}</Avatar></ListItemAvatar>
-                <ListItemText
-                  primary={member.username || member.name || 'Staff member'}
-                  secondary={[member.email, member.shopName, member.sellingPoint, member.address, member.phone].filter(Boolean).join(' · ') || 'Staff account'}
-                />
-              </ListItem>
-            ))}
-            {!staff.length && <ListItem><ListItemText primary="No staff accounts yet." /></ListItem>}
-          </List>
-        )}
-      </Paper>
+      {!loading && staff.length > 0 && (
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, mb: 2, flexWrap: 'wrap' }}>
+          <Typography color="text.secondary">{visibleStaff.length === staff.length ? `${staff.length} staff ${staff.length === 1 ? 'member' : 'members'}` : `${visibleStaff.length} of ${staff.length} staff members`}</Typography>
+          <TextField
+            size="small"
+            placeholder="Search name, email, shop or phone"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+            sx={{ width: { xs: '100%', sm: 320 } }}
+            InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }}
+            inputProps={{ 'aria-label': 'Search staff' }}
+          />
+        </Box>
+      )}
+      {loading ? (
+        <Paper sx={{ display: 'grid', placeItems: 'center', p: 5 }}><CircularProgress /></Paper>
+      ) : !staff.length ? (
+        <Paper sx={{ p: { xs: 3, sm: 5 }, textAlign: 'center' }}>
+          <Avatar sx={{ mx: 'auto', mb: 2, bgcolor: 'primary.main', width: 56, height: 56 }}><PersonAddIcon /></Avatar>
+          <Typography variant="h6" fontWeight={700}>No staff accounts yet</Typography>
+          <Typography color="text.secondary" sx={{ mb: 2 }}>Add the people who make sales for your business. You choose what each one can see and do.</Typography>
+          <Button component={Link} to="/admin/create-seller" variant="contained" startIcon={<PersonAddIcon />}>Create staff</Button>
+        </Paper>
+      ) : !visibleStaff.length ? (
+        <Paper sx={{ p: 4, textAlign: 'center' }}><Typography color="text.secondary">No staff match “{search}”.</Typography></Paper>
+      ) : (
+        <Stack spacing={2}>
+          {visibleStaff.map((member, index) => {
+            const name = member.username || member.name || 'Staff member';
+            const details = [
+              { key: 'email', icon: <EmailOutlinedIcon fontSize="small" />, label: 'Email', value: member.email },
+              { key: 'phone', icon: <PhoneOutlinedIcon fontSize="small" />, label: 'Contact', value: member.phone },
+              { key: 'shop', icon: <StorefrontOutlinedIcon fontSize="small" />, label: 'Shop', value: member.shopName },
+              { key: 'point', icon: <PointOfSaleOutlinedIcon fontSize="small" />, label: 'Selling point', value: member.sellingPoint },
+              { key: 'category', icon: <CategoryOutlinedIcon fontSize="small" />, label: 'Product category', value: member.productCategory },
+              { key: 'address', icon: <PlaceOutlinedIcon fontSize="small" />, label: 'Store address', value: member.address, wide: true },
+            ].filter(item => item.value);
+            return (
+              <Paper key={member._id || member.id || member.username || index} variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, p: { xs: 2, sm: 2.5 } }}>
+                  <Avatar sx={{ bgcolor: 'primary.main', width: 48, height: 48, fontWeight: 700 }}>{name[0]?.toUpperCase() || 'S'}</Avatar>
+                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                      <Typography variant="h6" component="h2" fontWeight={700} sx={{ lineHeight: 1.2, overflowWrap: 'anywhere' }}>{name}</Typography>
+                      <Chip size="small" label="Staff" color="primary" variant="outlined" />
+                    </Box>
+                    <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                      {[member.shopName, member.sellingPoint].filter(Boolean).join(' · ') || member.email || 'Staff account'}
+                    </Typography>
+                  </Box>
+                </Box>
+                {details.length > 0 && (
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', sm: 'repeat(2, minmax(0,1fr))', md: 'repeat(3, minmax(0,1fr))' }, gap: 2, px: { xs: 2, sm: 2.5 }, pb: 2 }}>
+                    {details.map(item => (
+                      <Box key={item.key} sx={{ display: 'flex', gap: 1.25, minWidth: 0, gridColumn: item.wide ? { sm: '1 / -1' } : undefined }}>
+                        <Box sx={{ color: 'text.secondary', mt: '2px', display: 'flex' }}>{item.icon}</Box>
+                        <Box sx={{ minWidth: 0 }}>
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.3 }}>{item.label}</Typography>
+                          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.value}</Typography>
+                        </Box>
+                      </Box>
+                    ))}
+                  </Box>
+                )}
+                <Divider />
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, flexWrap: 'wrap', px: { xs: 1.5, sm: 2 }, py: 1, bgcolor: 'action.hover' }}>
+                  <Button size="small" startIcon={<EditOutlinedIcon />} onClick={() => openEdit(member)}>Edit details</Button>
+                  <Button size="small" startIcon={<ManageAccountsIcon />} onClick={() => openPermissions(member)}>Permissions</Button>
+                  <Button size="small" color="error" startIcon={<DeleteOutlineIcon />} onClick={() => { setError(''); setDeleteTarget(member); }}>Delete</Button>
+                </Box>
+              </Paper>
+            );
+          })}
+        </Stack>
+      )}
       <Dialog open={Boolean(editingStaff)} onClose={() => !saving && setEditingStaff(null)} fullWidth maxWidth="sm">
         <DialogTitle>Edit staff details</DialogTitle>
         <DialogContent dividers>
@@ -178,6 +252,7 @@ const AdminSellers = () => {
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
             Choose staff access by area. Disabled actions are not supported by the current backend API; available rights are also enforced on the server.
           </Typography>
+          <Box sx={{ overflowX: 'auto' }}>
           <Table size="small">
             <TableHead><TableRow><TableCell>Area</TableCell>{STAFF_PERMISSION_ACTIONS.map(action => <TableCell key={action} align="center">{action[0].toUpperCase() + action.slice(1)}</TableCell>)}</TableRow></TableHead>
             <TableBody>
@@ -189,6 +264,7 @@ const AdminSellers = () => {
               </TableRow>)}
             </TableBody>
           </Table>
+          </Box>
         </DialogContent>
         <DialogActions><Button onClick={() => setSelectedStaff(null)} disabled={saving}>Cancel</Button><Button variant="contained" onClick={savePermissions} disabled={saving}>{saving ? 'Saving…' : 'Save permissions'}</Button></DialogActions>
       </Dialog>

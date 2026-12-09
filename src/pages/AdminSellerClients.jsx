@@ -25,6 +25,10 @@ import PrintIcon from '@mui/icons-material/Print';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { useNavigate } from 'react-router-dom';
+import { toNumber, roundMoney, saleNetAmount } from '../utils/money';
+import { currencyPrefix } from '../utils/businessProfile';
+
+const sumRefundAmounts = (refunds) => roundMoney((refunds || []).reduce((sum, r) => sum + toNumber(r?.totalRefundAmount), 0));
 
 const AdminSellerClients = () => {
   const { darkMode } = useDarkMode();
@@ -83,7 +87,7 @@ const AdminSellerClients = () => {
         }
 
         if (endDate) {
-          const end = new Date(endDate + 'T23:59:59');
+          const end = new Date(endDate + 'T23:59:59.999');
           if (sellerCreatedDate > end) return false;
         }
       }
@@ -113,9 +117,10 @@ const AdminSellerClients = () => {
   };
 
   const generatePrintHTML = async () => {
+    // The date filter selects sellers by their join date; sales totals are all-time.
     const dateRange = startDate || endDate
-      ? `From: ${startDate || 'All time'} To: ${endDate || 'Now'}`
-      : 'All Sellers';
+      ? `Sellers joined from ${startDate || 'the beginning'} to ${endDate || 'now'} (sales totals are all-time)`
+      : 'All sellers (all-time totals)';
 
     let grandTotalSales = 0;
     let sellersDataHTML = '';
@@ -149,8 +154,8 @@ const AdminSellerClients = () => {
             };
           }
           customersMap[customerName].invoices.push({
-            totalAmount: sale.totalAmount || sale.netAmount || 0,
-            netAmount: sale.netAmount || sale.totalAmount || 0,
+            totalAmount: sale.totalAmount ?? sale.netAmount ?? 0,
+            netAmount: saleNetAmount(sale),
             date: sale.date || sale.createdAt || new Date(),
           });
         });
@@ -161,7 +166,7 @@ const AdminSellerClients = () => {
         // Calculate seller's total sales
         const allInvoices = customers.flatMap(c => c.invoices || []);
         const sellerTotalSales = allInvoices.reduce(
-          (sum, inv) => sum + Number(inv.totalAmount || inv.netAmount || 0),
+          (sum, inv) => sum + saleNetAmount(inv),
           0
         );
         grandTotalSales += sellerTotalSales;
@@ -171,7 +176,7 @@ const AdminSellerClients = () => {
         // Generate customer rows for this seller
         const customersRowsHTML = customers.length > 0 ? customers.map((cust, custIdx) => {
           const custTotal = (cust.invoices || []).reduce(
-            (sum, inv) => sum + Number(inv.totalAmount || inv.netAmount || 0),
+            (sum, inv) => sum + saleNetAmount(inv),
             0
           );
           return `
@@ -181,7 +186,7 @@ const AdminSellerClients = () => {
               <td style="padding: 5px; border-bottom: 1px solid #ddd; font-size: 10px;">${cust.email || '-'}</td>
               <td style="padding: 5px; border-bottom: 1px solid #ddd; font-size: 10px;">${cust.contact || '-'}</td>
               <td style="padding: 5px; border-bottom: 1px solid #ddd; text-align: center; font-size: 10px;">${cust.invoices?.length || 0}</td>
-              <td style="padding: 5px; border-bottom: 1px solid #ddd; text-align: right; font-weight: bold; font-size: 10px;">Rs. ${custTotal.toLocaleString()}</td>
+              <td style="padding: 5px; border-bottom: 1px solid #ddd; text-align: right; font-weight: bold; font-size: 10px;">${currencyPrefix()}${custTotal.toLocaleString()}</td>
             </tr>
           `;
         }).join('') : `<tr><td colspan="6" style="padding: 8px; text-align: center; color: #999; font-size: 10px;">No customers found</td></tr>`;
@@ -208,7 +213,7 @@ const AdminSellerClients = () => {
               </div>
               <div style="text-align: right;">
                 <p style="margin: 1px 0; font-size: 11px; font-weight: bold; color: #ff9800;">
-                  Total Sales: Rs. ${sellerTotalSales.toLocaleString()}
+                  Total Sales: ${currencyPrefix()}${sellerTotalSales.toLocaleString()}
                 </p>
               </div>
             </div>
@@ -229,7 +234,7 @@ const AdminSellerClients = () => {
                 ${customersRowsHTML}
                 <tr style="background-color: #e8f4f8; font-weight: bold; border-top: 2px solid #1976d2;">
                   <td colspan="5" style="padding: 3px; text-align: right; font-size: 10px;">SELLER TOTAL</td>
-                  <td style="padding: 3px; text-align: right; font-size: 10px;">Rs. ${sellerTotalSales.toLocaleString()}</td>
+                  <td style="padding: 3px; text-align: right; font-size: 10px;">${currencyPrefix()}${sellerTotalSales.toLocaleString()}</td>
                 </tr>
               </tbody>
             </table>
@@ -397,7 +402,7 @@ const AdminSellerClients = () => {
           <div class="header">
             <h1>Comprehensive Sellers & Customers Report</h1>
             <p>Generated: ${new Date().toLocaleString()}</p>
-            <p><strong>Date Range:</strong> ${dateRange}</p>
+            <p><strong>Scope:</strong> ${dateRange}</p>
           </div>
 
           <div class="summary-section">
@@ -408,7 +413,7 @@ const AdminSellerClients = () => {
             </div>
             <div class="summary-stat">
               <span class="label">Total Sales Amount (All Sellers):</span>
-              <span class="value">Rs. ${grandTotalSales.toLocaleString()}</span>
+              <span class="value">${currencyPrefix()}${grandTotalSales.toLocaleString()}</span>
             </div>
           </div>
 
@@ -493,10 +498,10 @@ const AdminSellerClients = () => {
 
     const seller = selectedSellerDetail;
     const allInvoices = sellerClients.flatMap(c => c.invoices || []);
-    const grandTotal = allInvoices.reduce((sum, inv) => sum + Number(inv.totalAmount || inv.netAmount || 0), 0);
+    const grandTotal = allInvoices.reduce((sum, inv) => sum + saleNetAmount(inv), 0);
 
     const customersRowsHTML = sellerClients.map((cust, custIdx) => {
-      const custTotal = (cust.invoices || []).reduce((sum, inv) => sum + Number(inv.totalAmount || inv.netAmount || 0), 0);
+      const custTotal = (cust.invoices || []).reduce((sum, inv) => sum + saleNetAmount(inv), 0);
       return `
         <tr>
           <td style="padding: 5px; border-bottom: 1px solid #ddd; font-size: 10px;">${custIdx + 1}</td>
@@ -504,14 +509,14 @@ const AdminSellerClients = () => {
           <td style="padding: 5px; border-bottom: 1px solid #ddd; font-size: 10px;">${cust.email || '-'}</td>
           <td style="padding: 5px; border-bottom: 1px solid #ddd; font-size: 10px;">${cust.contact || '-'}</td>
           <td style="padding: 5px; border-bottom: 1px solid #ddd; text-align: center; font-size: 10px;">${cust.invoices?.length || 0}</td>
-          <td style="padding: 5px; border-bottom: 1px solid #ddd; text-align: right; font-weight: bold; font-size: 10px;">Rs. ${custTotal.toLocaleString()}</td>
+          <td style="padding: 5px; border-bottom: 1px solid #ddd; text-align: right; font-weight: bold; font-size: 10px;">${currencyPrefix()}${custTotal.toLocaleString()}</td>
         </tr>
       `;
     }).join('');
 
     // Generate refund invoices table
     const refundRowsHTML = sellerRefundInvoices.map((inv, idx) => {
-      const totalRefundAmount = (inv.refunds || []).reduce((sum, r) => sum + (r.totalRefundAmount || 0), 0);
+      const totalRefundAmount = sumRefundAmounts(inv.refunds);
       const refundDetails = (inv.refunds || []).map(ref => {
         const items = (ref.items || []).map(i => i.productName || i.SKU || 'Item').join(', ');
         return `${ref.createdAt ? new Date(ref.createdAt).toLocaleDateString() : '-'}: ${items} (${ref.totalRefundQty || 0} pcs)`;
@@ -523,7 +528,7 @@ const AdminSellerClients = () => {
           <td style="padding: 5px; border-bottom: 1px solid #ddd; font-size: 10px;">${new Date(inv.createdAt).toLocaleDateString()}</td>
           <td style="padding: 5px; border-bottom: 1px solid #ddd; font-size: 10px;">${inv.customerName}</td>
           <td style="padding: 5px; border-bottom: 1px solid #ddd; font-size: 9px;">${refundDetails}</td>
-          <td style="padding: 5px; border-bottom: 1px solid #ddd; text-align: right; font-weight: bold; font-size: 10px;">Rs. ${totalRefundAmount.toLocaleString()}</td>
+          <td style="padding: 5px; border-bottom: 1px solid #ddd; text-align: right; font-weight: bold; font-size: 10px;">${currencyPrefix()}${totalRefundAmount.toLocaleString()}</td>
         </tr>
       `;
     }).join('');
@@ -684,7 +689,7 @@ const AdminSellerClients = () => {
             </div>
             <div class="summary-stat">
               <span class="label">Total Sales:</span>
-              <span class="value">Rs. ${grandTotal.toLocaleString()}</span>
+              <span class="value">${currencyPrefix()}${grandTotal.toLocaleString()}</span>
             </div>
             <div class="summary-stat">
               <span class="label">Total Refund Invoices:</span>
@@ -708,7 +713,7 @@ const AdminSellerClients = () => {
               ${customersRowsHTML}
               <tr class="total-row">
                 <td colspan="5" style="text-align:right;padding:3px;">SELLER TOTAL</td>
-                <td style="text-align:right;padding:3px;">Rs. ${grandTotal.toLocaleString()}</td>
+                <td style="text-align:right;padding:3px;">${currencyPrefix()}${grandTotal.toLocaleString()}</td>
               </tr>
             </tbody>
           </table>
@@ -730,7 +735,7 @@ const AdminSellerClients = () => {
               ${refundRowsHTML}
               <tr class="total-row">
                 <td colspan="5" style="text-align:right;padding:3px;">TOTAL REFUNDED</td>
-                <td style="text-align:right;padding:3px;">Rs. ${sellerRefundInvoices.reduce((sum, inv) => sum + (inv.refunds || []).reduce((s, r) => s + (r.totalRefundAmount || 0), 0), 0).toLocaleString()}</td>
+                <td style="text-align:right;padding:3px;">${currencyPrefix()}${sellerRefundInvoices.reduce((sum, inv) => sum + sumRefundAmounts(inv.refunds), 0).toLocaleString()}</td>
               </tr>
             </tbody>
           </table>
@@ -1572,7 +1577,7 @@ const AdminSellerClients = () => {
                         </TableHead>
                         <TableBody>
                           {sellerClients.map((cust, idx) => {
-                            const custTotal = (cust.invoices || []).reduce((sum, inv) => sum + Number(inv.totalAmount || inv.netAmount || 0), 0);
+                            const custTotal = (cust.invoices || []).reduce((sum, inv) => sum + saleNetAmount(inv), 0);
                             return (
                               <TableRow
                                 key={idx}
@@ -1617,7 +1622,7 @@ const AdminSellerClients = () => {
                                   {cust.invoices?.length || 0}
                                 </TableCell>
                                 <TableCell align="right" sx={{ ...cellSx, fontWeight: 500 }}>
-                                  Rs. {custTotal.toLocaleString()}
+                                  {currencyPrefix()}{custTotal.toLocaleString()}
                                 </TableCell>
                               </TableRow>
                             );
@@ -1627,7 +1632,7 @@ const AdminSellerClients = () => {
                               TOTAL
                             </TableCell>
                             <TableCell align="right" sx={{ color: darkMode ? '#fff' : '#333', fontWeight: 600 }}>
-                              Rs. {sellerClients.reduce((sum, c) => sum + (c.invoices || []).reduce((s, inv) => s + Number(inv.totalAmount || inv.netAmount || 0), 0), 0).toLocaleString()}
+                              {currencyPrefix()}{sellerClients.reduce((sum, c) => sum + (c.invoices || []).reduce((s, inv) => s + saleNetAmount(inv), 0), 0).toLocaleString()}
                             </TableCell>
                           </TableRow>
                         </TableBody>
@@ -1657,7 +1662,7 @@ const AdminSellerClients = () => {
                           </TableHead>
                           <TableBody>
                             {sellerRefundInvoices.map((inv, idx) => {
-                              const totalRefundAmount = (inv.refunds || []).reduce((sum, r) => sum + (r.totalRefundAmount || 0), 0);
+                              const totalRefundAmount = sumRefundAmounts(inv.refunds);
                               return (
                                 <TableRow
                                   key={idx}
@@ -1695,7 +1700,7 @@ const AdminSellerClients = () => {
                                     ))}
                                   </TableCell>
                                   <TableCell align="right" sx={{ color: darkMode ? '#fff' : '#333', fontWeight: 500 }}>
-                                    Rs. {totalRefundAmount.toLocaleString()}
+                                    {currencyPrefix()}{totalRefundAmount.toLocaleString()}
                                   </TableCell>
                                 </TableRow>
                               );
@@ -1705,7 +1710,7 @@ const AdminSellerClients = () => {
                                 TOTAL REFUNDED
                               </TableCell>
                               <TableCell align="right" sx={{ color: darkMode ? '#fff' : '#333', fontWeight: 600 }}>
-                                Rs. {sellerRefundInvoices.reduce((sum, inv) => sum + (inv.refunds || []).reduce((s, r) => s + (r.totalRefundAmount || 0), 0), 0).toLocaleString()}
+                                {currencyPrefix()}{sellerRefundInvoices.reduce((sum, inv) => sum + sumRefundAmounts(inv.refunds), 0).toLocaleString()}
                               </TableCell>
                             </TableRow>
                           </TableBody>

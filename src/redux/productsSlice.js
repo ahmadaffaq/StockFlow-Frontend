@@ -59,22 +59,6 @@ const productsSlice = createSlice({
     crudError: null,
   },
   reducers: {
-    applySale(state, action) {
-      const soldItems = action.payload || [];
-      soldItems.forEach(sold => {
-        const product = state.items.find(p => p._id === sold.productId || p.SKU === sold.SKU);
-        if (!product) return;
-        const piecesPerCarton = Number(product.piecesPerCarton) || 0;
-        const cartonQuantity = Number(product.cartonQuantity) || 0;
-        const losePieces = Number(product.losePieces) || 0;
-        const totalPieces = (cartonQuantity * piecesPerCarton) + losePieces;
-        const remaining = Math.max(0, totalPieces - (Number(sold.quantity) || 0));
-        const newCartons = piecesPerCarton > 0 ? Math.floor(remaining / piecesPerCarton) : 0;
-        const newLose = piecesPerCarton > 0 ? (remaining % piecesPerCarton) : remaining;
-        product.cartonQuantity = newCartons;
-        product.losePieces = newLose;
-      });
-    },
     clearCurrentProduct(state) {
       state.currentProduct = null;
     },
@@ -151,7 +135,7 @@ const productsSlice = createSlice({
   },
 });
 
-export const { applySale, clearCurrentProduct, clearCrudStatus } = productsSlice.actions;
+export const { clearCurrentProduct, clearCrudStatus } = productsSlice.actions;
 
 export const selectAllProducts = (state) => state.products.items;
 export const selectProductById = (state, id) => state.products.items.find(p => p._id === id);

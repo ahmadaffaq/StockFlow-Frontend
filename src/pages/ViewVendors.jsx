@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Box, Typography, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Button, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Grid, useTheme, Chip, Divider as MuiDivider, Alert } from '@mui/material';
+import { Box, Typography, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Button, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Grid, useTheme, Chip, Divider as MuiDivider, Alert, MenuItem } from '@mui/material';
 import Divider from '@mui/material/Divider';
 import EditIcon from '@mui/icons-material/Edit';
 import PrintIcon from '@mui/icons-material/Print';
@@ -8,8 +8,21 @@ import CloseIcon from '@mui/icons-material/Close';
 import DeleteIcon from '@mui/icons-material/Delete';
 import { useDarkMode } from '../context/DarkModeContext';
 import API from '../api/api';
+import { currencyPrefix } from '../utils/businessProfile';
 
 const IMPORTED_VENDOR_NOTE = '[StockFlow Excel Import - New Vendor]';
+
+// Same payment terms as the Purchase Order form. Legacy vendor values are mapped
+// onto them; anything unknown is left blank (no auto-select).
+const PAYMENT_TERMS_OPTIONS = ['Net 30', 'Net 60', 'COD', 'Advance Payment', 'Partial Payment', 'Cash Payment'];
+const LEGACY_PAYMENT_TERMS_MAP = { Advance: 'Advance Payment', 'Cash on Delivery': 'Cash Payment', Credit: 'Partial Payment' };
+const mapVendorPaymentTerms = (term) => {
+  if (!term) return '';
+  if (PAYMENT_TERMS_OPTIONS.includes(term)) return term;
+  return LEGACY_PAYMENT_TERMS_MAP[term] || '';
+};
+
+const isCancelledPO = (po = {}) => String(po.orderStatus || '').toLowerCase() === 'cancelled';
 
 const ViewVendors = () => {
   const [vendors, setVendors] = useState([]);
@@ -79,7 +92,7 @@ const ViewVendors = () => {
   };
 
   const handleEdit = vendor => {
-    setEditVendor({ ...vendor });
+    setEditVendor({ ...vendor, paymentTerms: mapVendorPaymentTerms(vendor.paymentTerms) });
     setEditOpen(true);
   };
 
@@ -189,7 +202,8 @@ const ViewVendors = () => {
     }
 
     const rows = vendorPOs;
-    const totalAmount = rows.reduce((sum, r) => sum + Number(r.grandTotal || 0), 0);
+    // Cancelled POs are listed but not counted in the vendor's purchase total.
+    const totalAmount = Math.round(rows.reduce((sum, r) => (isCancelledPO(r) ? sum : sum + Number(r.grandTotal || 0)), 0) * 100) / 100;
 
     const rowsHtml = rows.map((r, idx) => `
       <tr>
@@ -200,7 +214,7 @@ const ViewVendors = () => {
         <td style="padding:10px;border-bottom:1px solid #ddd;">${r.orderStatus || ''}</td>
         <td style="padding:10px;border-bottom:1px solid #ddd;">${r.paymentTerms || 'N/A'}</td>
         <td style="padding:10px;border-bottom:1px solid #ddd;">${r.paymentStatus || ''}</td>
-        <td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">Rs. ${Number(r.grandTotal || 0).toLocaleString()}</td>
+        <td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">${currencyPrefix()}${Number(r.grandTotal || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
       </tr>
     `).join('');
 
@@ -236,7 +250,7 @@ const ViewVendors = () => {
           <div class="info-section">
             <p><strong>Vendor Details:</strong> ${selectedVendor.companyName || 'N/A'} | <strong>Email:</strong> ${selectedVendor.email || 'N/A'}</p>
             <p><strong>Phone:</strong> ${selectedVendor.phone || 'N/A'} | <strong>Status:</strong> ${selectedVendor.status || 'Active'}</p>
-            <p><strong>Total Purchase Orders:</strong> ${rows.length} | <strong>Total Amount:</strong> Rs. ${totalAmount.toLocaleString()}</p>
+            <p><strong>Total Purchase Orders:</strong> ${rows.length} | <strong>Total Amount:</strong> ${currencyPrefix()}${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${rows.some(isCancelledPO) ? ' (excludes cancelled POs)' : ''}</p>
           </div>
 
           <h2>Purchase Orders Details</h2>
@@ -257,7 +271,7 @@ const ViewVendors = () => {
               ${rowsHtml}
               <tr class="total-row">
                 <td colspan="7" style="text-align:right;padding:12px;">GRAND TOTAL</td>
-                <td style="text-align:right;padding:12px;">Rs. ${totalAmount.toLocaleString()}</td>
+                <td style="text-align:right;padding:12px;">${currencyPrefix()}${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
               </tr>
             </tbody>
           </table>
@@ -681,13 +695,18 @@ const ViewVendors = () => {
                     backgroundColor: darkMode ? '#1e1e1e' : '#fff',
                     zIndex: 1,
                     boxShadow: '2px 0 5px -2px rgba(0,0,0,0.1)',
-                    minWidth: { xs: 10, sm: 100 },
+                    minWidth: { xs: 130, sm: 170 },
+                    maxWidth: { xs: 160, sm: 240 },
+                    whiteSpace: 'normal',
+                    overflowWrap: 'anywhere',
+                    fontWeight: 600,
                     color: darkMode ? '#fff' : 'inherit'
                   }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                    {/* Name wraps instead of being cut off; the import label sits under it. */}
+                    <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.5, minWidth: 0 }}>
                       <span>{vendor.vendorName || '-'}</span>
                       {vendor.notes?.includes(IMPORTED_VENDOR_NOTE) && (
-                        <Chip label="New Vendor" size="small" color="warning" variant="outlined" sx={{ height: 20 }} />
+                        <Chip label="Needs details" size="small" color="warning" variant="outlined" sx={{ height: 20, fontWeight: 500 }} />
                       )}
                     </Box>
                   </TableCell>
@@ -794,7 +813,7 @@ const ViewVendors = () => {
                       whiteSpace: 'nowrap',
                       fontSize: { xs: '0.7rem', sm: '0.8rem' }
                     }}>
-                      {vendor.notes || '-'}
+                      {String(vendor.notes || '').replace(IMPORTED_VENDOR_NOTE, '').trim() || '-'}
                     </Box>
                   </TableCell>
                   <TableCell sx={{ textAlign: 'center', padding: { xs: '6px 8px', sm: '12px 16px' } }}>
@@ -975,12 +994,16 @@ const ViewVendors = () => {
                     <TextField 
                       label="Payment Terms" 
                       name="paymentTerms" 
+                      select
                       value={editVendor.paymentTerms || ''} 
                       onChange={handleEditChange} 
                       fullWidth 
                       size="small"
                       sx={getTextFieldSx()}
-                    />
+                    >
+                      <MenuItem value=""><em>None</em></MenuItem>
+                      {PAYMENT_TERMS_OPTIONS.map((term) => <MenuItem key={term} value={term}>{term}</MenuItem>)}
+                    </TextField>
                   </Grid>
                   <Grid item xs={12} sm={6}>
                     <TextField 
@@ -1362,7 +1385,7 @@ const ViewVendors = () => {
                         />
                       </TableCell>
                       <TableCell sx={{ fontSize: { xs: '0.7rem', sm: '0.8rem', md: '0.875rem' }, fontWeight: 600, color: '#d32f2f', padding: { xs: '6px', sm: '12px' }, textAlign: 'right' }}>
-                        Rs. {po.grandTotal ? po.grandTotal.toFixed(2) : '0.00'}
+                        {currencyPrefix()}{(Number(po.grandTotal) || 0).toFixed(2)}
                       </TableCell>
                       <TableCell sx={{ fontSize: { xs: '0.65rem', sm: '0.75rem', md: '0.85rem' }, color: darkMode ? '#fff' : 'inherit', padding: { xs: '6px', sm: '12px' } }}>
                         {po.items && po.items.length > 0 ? (

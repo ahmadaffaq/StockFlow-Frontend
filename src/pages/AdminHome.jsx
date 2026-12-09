@@ -15,11 +15,13 @@ import {
 } from '@mui/material';
 import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
+import { localDateKey, localMonthKey, saleNetAmount } from '../utils/money';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import PeopleIcon from '@mui/icons-material/People';
 import Inventory2Icon from '@mui/icons-material/Inventory2';
 import ReplayIcon from '@mui/icons-material/Replay';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
+import { currencyPrefix } from '../utils/businessProfile';
 
 const AdminHome = () => {
   const { darkMode } = useDarkMode();
@@ -59,10 +61,8 @@ const AdminHome = () => {
   }, []);
 
   const now = new Date();
-  const todayKey = now.toISOString().slice(0, 10);
-  const monthKey = `${now.getFullYear()}-${String(
-    now.getMonth() + 1
-  ).padStart(2, '0')}`;
+  const todayKey = localDateKey(now);
+  const monthKey = localMonthKey(now);
 
   const summary = useMemo(() => {
     let totalRevenue = 0;
@@ -74,12 +74,10 @@ const AdminHome = () => {
     const revenueByDay = {};
 
     sales.forEach((s) => {
-      const net = Number(s.netAmount || s.totalAmount || 0);
+      const net = saleNetAmount(s);
       const created = new Date(s.createdAt || s.date || Date.now());
-      const dayKey = created.toISOString().slice(0, 10);
-      const mKey = `${created.getFullYear()}-${String(
-        created.getMonth() + 1
-      ).padStart(2, '0')}`;
+      const dayKey = localDateKey(created);
+      const mKey = localMonthKey(created);
 
       totalRevenue += net;
       totalOrders += 1;
@@ -106,7 +104,7 @@ const AdminHome = () => {
     for (let i = 6; i >= 0; i--) {
       const d = new Date();
       d.setDate(d.getDate() - i);
-      const k = d.toISOString().slice(0, 10);
+      const k = localDateKey(d);
       last7Days.push({ date: k, value: revenueByDay[k] || 0 });
     }
 
@@ -213,7 +211,7 @@ const AdminHome = () => {
                 Total Revenue
               </Typography>
               <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Rs. {summary.totalRevenue.toLocaleString()}
+                {currencyPrefix()}{summary.totalRevenue.toLocaleString()}
               </Typography>
               <Typography variant="caption" color="success.main">
                 All time
@@ -226,7 +224,7 @@ const AdminHome = () => {
                 Today&apos;s Revenue
               </Typography>
               <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Rs. {summary.todayRevenue.toLocaleString()}
+                {currencyPrefix()}{summary.todayRevenue.toLocaleString()}
               </Typography>
               <Typography variant="caption" color="text.secondary">
                 {todayKey}
@@ -239,7 +237,7 @@ const AdminHome = () => {
                 This Month
               </Typography>
               <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Rs. {summary.monthRevenue.toLocaleString()}
+                {currencyPrefix()}{summary.monthRevenue.toLocaleString()}
               </Typography>
               <Typography variant="caption" color="text.secondary">
                 {monthKey}
@@ -252,7 +250,7 @@ const AdminHome = () => {
                 Total Refunds
               </Typography>
               <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Rs. {summary.totalRefund.toLocaleString()}
+                {currencyPrefix()}{summary.totalRefund.toLocaleString()}
               </Typography>
               <Typography variant="caption" color="error.main">
                 Money returned to customers
@@ -287,15 +285,9 @@ const AdminHome = () => {
               ) : (
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                   {summary.last7Days.map((d) => {
-                    const pct =
-                      summary.monthRevenue > 0
-                        ? Math.min(
-                          100,
-                          Math.round((d.value / summary.monthRevenue) * 100)
-                        )
-                        : d.value > 0
-                          ? 60
-                          : 0;
+                    // Bar length relative to the best day of the 7, not the month.
+                    const maxDay = Math.max(0, ...summary.last7Days.map((day) => day.value));
+                    const pct = maxDay > 0 ? Math.round((d.value / maxDay) * 100) : 0;
                     return (
                       <Box key={d.date}>
                         <Box
@@ -307,7 +299,7 @@ const AdminHome = () => {
                         >
                           <Typography variant="caption">{d.date}</Typography>
                           <Typography variant="caption">
-                            Rs. {d.value.toLocaleString()}
+                            {currencyPrefix()}{d.value.toLocaleString()}
                           </Typography>
                         </Box>
                         <LinearProgress
@@ -367,7 +359,7 @@ const AdminHome = () => {
                         }
                         secondary={
                           <Typography variant="caption" color="text.secondary">
-                            {new Date(s.createdAt || s.date).toLocaleString()} · Rs.{' '}
+                            {new Date(s.createdAt || s.date).toLocaleString()} · {currencyPrefix()}
                             {(s.netAmount || s.totalAmount || 0).toLocaleString()}
                           </Typography>
                         }

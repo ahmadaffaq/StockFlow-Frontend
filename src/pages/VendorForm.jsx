@@ -9,7 +9,9 @@ import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
 
 const currencies = ['USD', 'PKR', 'EUR', 'GBP', 'CNY'];
-const paymentTermsOptions = ['Net 30', 'Net 60', 'COD', 'Advance', 'Cash on Delivery', 'Credit'];
+// Same payment terms as the Purchase Order form so a vendor's default terms
+// pre-select correctly on new POs.
+const paymentTermsOptions = ['Net 30', 'Net 60', 'COD', 'Advance Payment', 'Partial Payment', 'Cash Payment'];
 const statusOptions = ['Active', 'Inactive'];
 
 const VendorForm = ({ onSuccess }) => {

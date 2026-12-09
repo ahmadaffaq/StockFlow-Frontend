@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StockFlow Launch Audit</title>
+<meta name="claude:search" content="An audit report for the StockFlow inventory and sales web app before a SaaS launch. It tallies calculation bugs found and fixed by area, lists multi-tenant blockers that were removed, maps every screen by role, and lists what still needs backend confirmation. Laid out like a lab report with a dark blue title band, bar tallies and tables.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering audit read by the founder before launch
+   IDEA a lab report: one title band with the result, then evidence sheets
+   PICTURE a tally board: one row per app area, bar split fixed / backend-confirm
+   COLOUR oxford blue band, white panels, magenta for what still needs action
+   TYPE Red Hat Display 700 + Red Hat Text
+   LAYOUT laptop: band with finding + figures, tally full width; phone: stacked */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#070f26);--ink:light-dark(#0b1f4b,#e8ecf7);--soft:light-dark(#4a5878,#a9b4cf);--band:#0b1f4b;--line:light-dark(#dfe4ef,#1d2a4d);--panel:light-dark(#f5f7fb,#0d1834);--ok:light-dark(#1f6fd1,#6aa7ff);--hot:#e0115f}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,4.4vw,50px);text-wrap:balance;max-width:20ch}
+h2{font-size:26px;margin-bottom:14px}
+h3{font-size:18px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:72ch}
+.band{padding:clamp(28px,4vw,60px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--band);color:#fff}
+.top p{color:#c9d3ec;font-size:17px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:12px;margin-top:26px}
+.fig1{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:14px 16px}
+.fig1 b{display:block;font:700 clamp(30px,4vw,42px)/1 "Red Hat Display",sans-serif}
+.fig1 span{font-size:14px;color:#c9d3ec}
+.fig1.hot b{color:#ff5c97}
+.nav{display:flex;gap:18px;flex-wrap:wrap;margin-top:22px;font-size:15px}
+.nav a{color:#fff;text-decoration-color:rgba(255,255,255,.4)}
+.tally{display:grid;gap:14px;margin-top:6px}
+.row{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr) auto;gap:14px;align-items:center}
+.row .lbl b{display:block}.row .lbl span{font-size:14px;color:var(--soft)}
+.track{display:flex;height:30px;border-radius:6px;overflow:hidden;background:var(--panel)}
+.track i{display:block;height:100%}
+.track .f{background:var(--ok)}.track .c{background:var(--hot)}
+.num{font:700 20px "Red Hat Display",sans-serif;white-space:nowrap;text-align:right}
+.key{display:flex;gap:20px;flex-wrap:wrap;font-size:14px;color:var(--soft);margin-top:12px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px}
+.card ul{margin:0;padding-left:18px}.card li{margin-bottom:8px}
+.alt{background:var(--panel)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:14px;color:var(--soft);font-weight:500}
+td code,li code,p code{font-size:13.5px;background:light-dark(#eaeef6,#16234a);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.tag{display:inline-block;font-size:13px;font-weight:700;padding:2px 8px;border-radius:20px;white-space:nowrap}
+.tag.f{background:light-dark(#e2edfc,#13305e);color:var(--ok)}
+.tag.c{background:light-dark(#fde4ee,#4a0f28);color:light-dark(#b00c4b,#ff7aa8)}
+.tag.n{background:light-dark(#eceff4,#1c2747);color:var(--soft)}
+.muted{color:var(--soft);font-size:14px}
+@media(max-width:760px){.cols{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,1fr) auto}.row .track{grid-column:1/-1;grid-row:2}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--soft);font-size:13px;flex:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+  <h1>76 calculation bugs fixed; StockFlow can now serve more than one business</h1>
+  <p>Every money and stock calculation in the frontend was audited across 30 pages. All but one bug are fixed, and the production build passes. Before this, every tenant's printed refunds, statements and purchase orders carried one specific shop's name, phone and address; that is gone. The items below in magenta still need a decision or a check against the backend.</p>
+  <div class="figs">
+    <div class="fig1"><b>76</b><span>calculation bugs found</span></div>
+    <div class="fig1"><b>75</b><span>fixed in code</span></div>
+    <div class="fig1 hot"><b>8</b><span>need a backend check</span></div>
+    <div class="fig1"><b>19</b><span>SaaS and UI fixes, checked in the running app</span></div>
+  </div>
+  <nav class="nav"><a href="#tally">Tally</a><a href="#saas">SaaS blockers</a><a href="#live">Live UI review</a><a href="#calc">Calculation fixes</a><a href="#backend">Backend checks</a><a href="#screens">Screen map</a><a href="#next">Before launch</a></nav>
+</div></header>
+
+<section class="band" id="tally"><div class="wrap">
+  <h2>Where the bugs were</h2>
+  <div class="tally" id="tallyRows"></div>
+  <div class="key"><span><i style="background:var(--ok)"></i>Fixed</span><span><i style="background:var(--hot)"></i>Fixed, but the fix assumes a backend field or behaviour</span><span><i style="background:var(--panel);border:1px solid var(--line)"></i>Deferred</span></div>
+</div></section>
+
+<section class="band alt" id="saas"><div class="wrap">
+  <h2>SaaS blockers removed</h2>
+  <div class="cols">
+    <div class="card"><h3>Tenant data and branding</h3><ul>
+      <li>A single shop's name, address, phone, email and website were hardcoded into refund receipts, customer statements, seller reports and purchase-order PDFs. Every tenant now prints its own details from <b>Business Profile</b> via the new <code>utils/businessProfile.js</code>.</li>
+      <li>New sales emailed receipts to that shop's personal Gmail when a customer had no email. Now uses the tenant's own business email.</li>
+      <li>Invoices looked the tenant up in <code>localStorage.user</code>, which the app never sets, so every invoice was headed "StockFlow". It now reads the signed-in user from Redux.</li>
+      <li><code>/seller/generate-invoice</code> showed a fake invoice (customer "Ali", sample items) to every seller. Route and file removed, with two other unused files.</li>
+    </ul></div>
+    <div class="card"><h3>App shell</h3><ul>
+      <li>Two app bars were stacked on every page (one global, one per page). Signed-in admins also polled sales, refunds and warranty twice every 30 s. Now one header per layout.</li>
+      <li>The admin notification bell never appeared: the line enabling it sat after the effect's <code>return</code>. Fixed.</li>
+      <li>Warranty desktop notifications linked to <code>/admin/product-list</code>, which doesn't exist. Now <code>/admin/products</code>.</li>
+      <li>Login, Signup and Home content sat under the fixed bar; Signup's card was cut off at the top. Spacer added; Forgot-password page got the header.</li>
+      <li>Admin sidebar had no "New Sale" link and put Business settings above Sales. Reordered: operations first, settings last.</li>
+    </ul></div>
+  </div>
+</div></section>
+
+<section class="band" id="live"><div class="wrap">
+  <h2>Live review of all 21 admin screens: 10 more fixes</h2>
+  <p>Every admin screen was opened while signed in, at desktop and narrow widths. Figures were cross-checked between pages: receivables are Rs 30,920 on the dashboard, the customer ledger, Outstanding balances and the chart of accounts. The trial balance balances at Rs 739,320 on each side.</p>
+  <div class="scroll"><table class="stack"><thead><tr><th>Screen</th><th>What was wrong</th><th>Now</th></tr></thead><tbody id="liveRows"></tbody></table></div>
+</div></section>
+
+<section class="band" id="calc"><div class="wrap">
+  <h2>Calculation fixes that change numbers people see</h2>
+  <p class="muted">All money math now goes through <code>src/utils/money.js</code>: 2-decimal rounding, tolerant comparisons, <code>??</code> instead of <code>||</code> so a real 0 stays 0, and local-time day keys.</p>
+  <div class="scroll"><table class="stack"><thead><tr><th>Area</th><th>What was wrong</th><th>Example before the fix</th><th>Status</th></tr></thead><tbody id="calcRows"></tbody></table></div>
+</div></section>
+
+<section class="band alt" id="backend"><div class="wrap">
+  <h2>Confirm these against the backend</h2>
+  <p>The frontend fix is in, but it relies on how the API stores or reads the data. Check each one with a real record.</p>
+  <div class="scroll"><table class="stack"><thead><tr><th>Item</th><th>What the frontend now assumes</th><th>File</th></tr></thead><tbody id="beRows"></tbody></table></div>
+</div></section>
+
+<section class="band" id="screens"><div class="wrap">
+  <h2>Screen map: 30 screens across three roles</h2>
+  <p class="muted">Public and admin screens were checked in the running app. The staff (seller) side was reviewed in code only.</p>
+  <div class="scroll"><table class="stack"><thead><tr><th>Group</th><th>Screens</th><th>Who</th><th>UI notes</th></tr></thead><tbody id="scrRows"></tbody></table></div>
+</div></section>
+
+<section class="band alt" id="next"><div class="wrap">
+  <h2>Still to do before a public launch</h2>
+  <div class="cols">
+    <div class="card"><h3>Frontend</h3><ul>
+      <li><b>Currency: done.</b> Each business picks its currency at signup (20 options, pre-selected from the browser region) and can change it in Business Profile. All amounts on screens, invoices, receipts and PDFs use it; nothing says "Rs" unless the business chose PKR or INR. Purchase orders keep their own vendor currency, but the backend only allows PKR, DOLLAR or YAN there.</li>
+      <li><b>Print windows insert customer and product names as raw HTML.</b> A name containing markup runs as script in the print window. Escape every value (invoices already do).</li>
+      <li><b>Tax.</b> Purchase-order "Tax" is a flat amount, now labelled "Tax (Rs)". Decide whether you want a real percentage; old orders stored flat amounts.</li>
+      <li><b>Giant files.</b> SellerSaleEntry and AdminPurchaseReport are about 3,000 lines each and AddProduct ships a 450 kB chunk (spreadsheet import). Split them before adding features.</li>
+      <li><b>No tests.</b> Add unit tests for <code>money.js</code>, invoice totals and refund amounts first.</li>
+    </ul></div>
+    <div class="card"><h3>Backend and business</h3><ul>
+      <li>Server-side tenant isolation, roles and recalculation of every total: the frontend must not be the source of truth for money.</li>
+      <li>Atomic customer payments: today each invoice is updated in a separate request, so two payments at once can overwrite each other.</li>
+      <li>Paginated APIs: refunds and journal screens load at most 500 records and filter in the browser. The customer ledger takes about 6 seconds because it downloads every sale, and the purchases report requests each order one by one.</li>
+      <li>Billing, plans, terms, privacy policy, backups, monitoring. These are listed in the project README.</li>
+    </ul></div>
+  </div>
+</div></section>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const areas=[
+ {n:'Sales, invoices & refunds',d:'Sale entry, invoices, payments, refunds',f:18,c:2,x:1},
+ {n:'Purchases & inventory',d:'POs, purchase report, products, vendors',f:30,c:2,x:0},
+ {n:'Reports & ledgers',d:'Dashboards, sales reports, ledgers, accounting',f:20,c:3,x:0}];
+const max=Math.max(...areas.map(a=>a.f+a.c+a.x));
+document.getElementById('tallyRows').innerHTML=areas.map(a=>{const t=a.f+a.c+a.x;return `<div class="row"><div class="lbl"><b>${esc(a.n)}</b><span>${esc(a.d)}</span></div><div class="track" style="width:${(t/max*100).toFixed(1)}%"><i class="f" style="flex:${a.f}"></i><i class="c" style="flex:${a.c}"></i>${a.x?`<i style="flex:${a.x}"></i>`:''}</div><div class="num">${t}</div></div>`}).join('');
+const F='<span class="tag f">Fixed</span>',C='<span class="tag c">Fixed, confirm</span>';
+const calc=[
+ ['Dashboard','"Today" and the 7-day chart used UTC dates','In Pakistan, a 3 am sale counted as yesterday',F],
+ ['Dashboard, ledgers, reports','A fully refunded or 100%-discounted sale (net 0) fell back to the gross total','Net 0, gross 5,000 added 5,000 to revenue and receivables',F],
+ ['Seller dashboard','Outstanding ignored Credit sales','A 5,000 credit sale showed 0 outstanding',F],
+ ['Sale entry','Editing a sale capped quantity at current stock, forgetting units the sale already took','Sale of 5, 2 left in stock: retyping 5 saved 2',F],
+ ['Sale entry','Float noise and exact equality blocked valid payments; cash above the total could never give change','1.15 × 3 = 3.4499999…, so typing 3.45 was rejected',F],
+ ['Sale entry','Edit saved a paid amount above the net; negative payment parts and fractional quantities were accepted','Parts 600 and −100 saved paid 500 but printed 600',F],
+ ['Invoices','Refunded quantity was subtracted from every line of the same product; totals disagreed with rows','Table showed 0, "Total" showed −100',F],
+ ['Refunds','Original total ignored the invoice discount; line amounts ignored discounts','1,000 item with 100 off printed Original 1,000',F],
+ ['Refunds report','Filtered by sale date instead of refund date','A refund this week on last month\'s sale was missing',F],
+ ['Customer payment','Recorded the full amount on the ledger even when it exceeded what was owed','Owed 6,000, paid 10,000: ledger recorded 10,000',C],
+ ['Sales reports','"Partial" filter never matched; one missing field turned totals into NaN; refunds could not be started','Choosing Partial gave 0 rows',F],
+ ['Sales report','Profit used cost 0 when the product ID was an object or deleted','Profit equalled revenue',C],
+ ['Customer ledger','Seller tab included every customer; advances reduced "receivable"','Owes 1,000 + 400 advance showed 600',F],
+ ['Statement','Running balance assumed the API returns oldest first','Newest-first data gave wrong balances on every row',F],
+ ['Outstanding','Overdue counted from invoice date with rounding up','A 60-day credit sale was ">30 days overdue" on day 31',F],
+ ['Accounting','Trial balance put "Asset"/"Expense" accounts in the credit column; P&L dropped hours of the first day','Assets listed as credits',C],
+ ['Purchase order','"Tax (%)" was added as a flat amount','17 on a 1,000 line added 17, not 170: relabelled "Tax (Rs)"',F],
+ ['Purchase order','Decimal prices blocked by the browser; discount could exceed the line; overpaying only warned','Price 12.5 could not be submitted',F],
+ ['Purchase order','Payment status was manual; stale amounts from other payment terms were saved','Fully paid in cash still saved as "Unpaid"',F],
+ ['Purchase report','Adding shipping in edit kept the old balance and status','Paid 1,000, add 200 shipping: still "Paid", 0 due',F],
+ ['Purchase report','New lines after a deletion weren\'t restocked; totals sent as text','Delete 1, add 2: only 1 restocked',C],
+ ['Products','"Cost per carton" was the cost of all cartons','10 cartons × 12 × Rs 5 showed 600, not 60',F],
+ ['Products','Zero stock fell back to derived stock; summary ignored filters and counted trash','Trashed stock inflated inventory value',F],
+ ['Product profile','PO chart read fields that don\'t exist; charts used only 10 sales; last day of month dropped','PO value chart always 0',F],
+ ['Vendors','Vendor payment terms didn\'t match PO terms; cancelled POs were in totals','Cancelled 100k PO added to vendor total',F]];
+document.getElementById('calcRows').innerHTML=calc.map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${r[3]}</td></tr>`).join('');
+const be=[
+ ['Refund line amounts','Per-line refund amount is stored as refundAmount, lineRefundAmount or amount; otherwise discounts are prorated','SellerRefunds.jsx, AdminRefunds.jsx'],
+ ['Ledger payments','Posting a customer payment does not also allocate to invoices (would double count)','AddPaymentModal.jsx'],
+ ['Edited sales after refunds','Not changed: editing re-sends net from original quantities; check whether the API reduces net on refunds','SellerSaleEntry.jsx'],
+ ['Profit cost snapshot','Sale lines carry costPerPiece, unitCost or costPrice at time of sale; otherwise today\'s cost is used','AdminSalesReport.jsx'],
+ ['P&L date range','The API parses ISO timestamps for startDate and endDate','FinancialReports.jsx'],
+ ['PO edit restock','Rows marked isNew are the only ones restocked','AdminPurchaseReport.jsx'],
+ ['PO totals as numbers','Edit save now sends totals as numbers, not text; the schema should be Number','AdminPurchaseReport.jsx'],
+ ['Per-seller balances','A registered customer\'s balance on a seller tab is still their overall balance','CustomerLedger.jsx']];
+document.getElementById('beRows').innerHTML=be.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td><code>${esc(r[2])}</code></td></tr>`).join('');
+const live=[
+ ['All admin and seller pages','Any wide table stretched the whole page sideways; Sales and Purchases report titles disappeared off-screen','Tables scroll inside their own box; titles visible'],
+ ['Staff accounts','Staff details ran underneath the Edit / Permissions / Delete buttons','Card with labelled details, own action bar, search and empty state'],
+ ['Client invoices & analytics','Cards showed 0 invoices and "Rs. 0.0k" until a customer was picked','Totals for all customers (7 invoices, Rs 70,720) until one is selected; full amounts'],
+ ['23 pages, 240 amounts','"Rs." and the number broke onto separate lines in tables and cards','Amounts always stay on one line'],
+ ['Customer ledger, Outstanding','Cards showed "Rs. 0" for several seconds while loading','Show a dash until data arrives; big figures no longer wrap'],
+ ['Product list','Dark mode: card labels black on black; search icon covered the placeholder; cards did not fill the row','Readable in both themes; clearer labels such as "Inventory value (at cost)"'],
+ ['Audit history','Raw API text such as "POST /" and "PUT /:id" with HTTP codes','Plain actions ("Refunded sale", "Changed permissions of staff account"), Done/Failed, search and area filter'],
+ ['Purchases report','Empty table with "Page 1 of 0" and no message','Loading, no-results and no-orders messages; page count starts at 1'],
+ ['Vendors','Names cut off ("City Electric Hou…"); import marker text shown in Notes','Names wrap; "Needs details" label; marker hidden'],
+ ['Products, POs, sale entry, reports','"Lose" for loose pieces; "From AdminProductList" option; "1 Products"','"Loose", "Cartons", "Existing product", "1 product"']];
+document.getElementById('liveRows').innerHTML=live.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+const scr=[
+ ['Public','Home, Login, Sign up, Forgot / reset password','Anyone','Checked live. One header now; consistent "StockFlow" footer. Home still says "Explore products" with no public catalogue behind it.'],
+ ['Dashboard','Admin home, Seller home','Admin, Staff','Local-date KPIs; 7-day bars now scale to the best day, not the month.'],
+ ['Products','Add product, Product list, Product profile, Seller product list','Admin, Staff','Summary cards follow filters; low-stock rule uses pieces.'],
+ ['Sales','New sale, Sales report, Refunds, Invoices (print)','Admin, Staff','Admin now has a New Sale link. Refund buttons on report pages now work.'],
+ ['Purchasing','Add purchase order, Purchases report, Vendors, Add vendor','Admin','Status derived from payments; one list of payment terms.'],
+ ['Customers','Seller clients, Client detail, Customer ledger, Statement, Outstanding','Admin, Staff','Very dense screens; Client detail is a 2,800-line component.'],
+ ['Accounting','Chart of accounts, Journal entries, Financial reports','Admin','Journal warns when the 500-entry limit hides older entries.'],
+ ['Business','Business profile, Audit history, Staff list, Create staff','Admin','Business profile now drives every printed document header.']];
+document.getElementById('scrRows').innerHTML=scr.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>

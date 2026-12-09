@@ -37,6 +37,59 @@ import MoneyOffIcon from '@mui/icons-material/MoneyOff';
 import { generateInvoiceHTML, generateWarrantySlipHTML } from '../utils/invoiceUtils';
 import { useDarkMode } from '../context/DarkModeContext';
 import { getNotificationTenantId, notificationSalesChannel, notificationStorageKey } from '../utils/tenantNotifications';
+import { toNumber, toQuantity, saleNetAmount, salePaidAmount, saleDueAmount, startOfLocalDay, endOfLocalDay } from '../utils/money';
+import { currencyPrefix } from '../utils/businessProfile';
+
+const productKey = (id) => String(id?._id ?? id ?? '');
+
+// Refunded quantity per sale line. Refunds are recorded by productId, so when the
+// same product appears on several lines the refunded quantity is allocated across
+// those lines in order instead of being subtracted from every one of them.
+const lineRefundedQtys = (sale) => {
+  const pending = new Map();
+  (sale?.refunds || []).forEach(refund => (refund?.items || []).forEach(refundItem => {
+    const key = productKey(refundItem.productId);
+    pending.set(key, (pending.get(key) || 0) + toQuantity(refundItem.quantity));
+  }));
+  return (sale?.items || []).map(item => {
+    const key = productKey(item.productId);
+    const available = pending.get(key) || 0;
+    const used = Math.min(available, toQuantity(item.quantity));
+    pending.set(key, available - used);
+    return used;
+  });
+};
+
+const soldQtyAfterRefunds = (sale) => {
+  const refunded = lineRefundedQtys(sale);
+  return (sale?.items || []).reduce((sum, item, idx) => sum + Math.max(0, toQuantity(item.quantity) - refunded[idx]), 0);
+};
+
+// Refundable lines (remaining = sold - already refunded), grouped by product
+// because the refund API identifies items by productId.
+const buildRefundItems = (sale) => {
+  const refunded = lineRefundedQtys(sale);
+  const byProduct = new Map();
+  (sale?.items || []).forEach((item, idx) => {
+    const key = productKey(item.productId);
+    if (!key) return;
+    const remain = Math.max(0, toQuantity(item.quantity) - refunded[idx]);
+    const existing = byProduct.get(key);
+    if (existing) {
+      existing.maxQty += remain;
+    } else {
+      byProduct.set(key, {
+        productId: key,
+        SKU: item.SKU || '',
+        productName: item.productName || item.name || '',
+        perPiecePrice: toNumber(item.perPiecePrice ?? item.price),
+        maxQty: remain,
+        qty: 0,
+      });
+    }
+  });
+  return Array.from(byProduct.values()).filter(item => item.maxQty > 0);
+};
 
 const SellerSalesReport = () => {
   const theme = useTheme();
@@ -192,8 +245,8 @@ const SellerSalesReport = () => {
       );
       const matchesStatus = !status || sale.paymentStatus === status;
       const created = new Date(sale.createdAt);
-      const matchesStart = !startDate || created >= new Date(startDate + 'T00:00:00');
-      const matchesEnd = !endDate || created <= new Date(endDate + 'T23:59:59');
+      const matchesStart = !startDate || created >= startOfLocalDay(startDate);
+      const matchesEnd = !endDate || created <= endOfLocalDay(endDate);
       const hasActive = (Number(sale.totalQuantity) || Number(sale.netAmount) || 0) > 0;
       return hasActive && matchesSearch && matchesStatus && matchesStart && matchesEnd;
     });
@@ -201,41 +254,20 @@ const SellerSalesReport = () => {
 
   useEffect(() => { setPage(0); }, [search, status, startDate, endDate]);
 
-  // Helper: calculate refunded quantity for an item
-  const calculateRefundedQty = useCallback((sale, productId) => {
-    let refundedQty = 0;
-    (sale.refunds || []).forEach(refund => {
-      (refund.items || []).forEach(refundItem => {
-        if (String(refundItem.productId) === String(productId)) {
-          refundedQty += Number(refundItem.quantity) || 0;
-        }
-      });
-    });
-    return refundedQty;
-  }, []);
-
   const handlePrintReport = useCallback(() => {
     const rows = filteredSales;
     const start = startDate || 'All time';
     const end = endDate || 'Now';
 
-    const grandTotalRevenue = rows.reduce((sum, r) => sum + Number(r.netAmount), 0);
-    const grandTotalRemaining = rows.reduce((sum, r) => sum + Math.max(0, Number(r.netAmount || 0) - Number(r.paidAmount || 0)), 0);
-    const grandTotalDiscount = rows.reduce((sum, r) => sum + Number(r.discountAmount || 0), 0);
-    const grandTotalQty = rows.reduce((sum, r) => {
-      return sum + r.items.reduce((itemSum, item) => {
-        const refundedQty = calculateRefundedQty(r, item.productId);
-        return itemSum + Math.max(0, Number(item.quantity || 0) - refundedQty);
-      }, 0);
-    }, 0);
+    const grandTotalRevenue = rows.reduce((sum, r) => sum + saleNetAmount(r), 0);
+    const grandTotalRemaining = rows.reduce((sum, r) => sum + saleDueAmount(r), 0);
+    const grandTotalDiscount = rows.reduce((sum, r) => sum + toNumber(r.discountAmount), 0);
+    const grandTotalQty = rows.reduce((sum, r) => sum + soldQtyAfterRefunds(r), 0);
 
     const rowsHtml = rows.map((r, idx) => {
       const invoice = r.invoiceNumber || (r._id ? r._id.substr(-6) : '');
       const items = Array.isArray(r.items) ? r.items.map(i => i.productName).join(', ') : '';
-      const qty = r.items.reduce((sum, item) => {
-        const refundedQty = calculateRefundedQty(r, item.productId);
-        return sum + Math.max(0, Number(item.quantity || 0) - refundedQty);
-      }, 0);
+      const qty = soldQtyAfterRefunds(r);
       const bgColor = idx % 2 === 0 ? '#fff' : '#f9f9f9';
       return `
         <tr style="background-color: ${bgColor};">
@@ -244,9 +276,9 @@ const SellerSalesReport = () => {
           <td>${invoice}</td>
           <td>${items.length > 20 ? items.substring(0, 20) + '...' : items}</td>
           <td style="text-align: right;">${qty}</td>
-          <td style="text-align: right;">${Number(r.netAmount).toFixed(2)}</td>
-          <td style="text-align: right;">${Math.max(0, Number(r.netAmount || 0) - Number(r.paidAmount || 0)).toFixed(2)}</td>
-          <td style="text-align: right;">${Number(r.discountAmount || 0).toFixed(2)}</td>
+          <td style="text-align: right;">${saleNetAmount(r).toFixed(2)}</td>
+          <td style="text-align: right;">${saleDueAmount(r).toFixed(2)}</td>
+          <td style="text-align: right;">${toNumber(r.discountAmount).toFixed(2)}</td>
           <td>${r.paymentStatus}</td>
         </tr>
       `;
@@ -354,7 +386,7 @@ const SellerSalesReport = () => {
           </div>
           <div class="info-row">
             <span class="info-label">Total Revenue:</span>
-            <span class="info-value">Rs. ${grandTotalRevenue.toFixed(2)}</span>
+            <span class="info-value">${currencyPrefix()}${grandTotalRevenue.toFixed(2)}</span>
           </div>
         </div>
         <table>
@@ -376,9 +408,9 @@ const SellerSalesReport = () => {
             <tr class="total-row">
               <td colspan="4" style="text-align: right;">Grand Total:</td>
               <td class="right">${grandTotalQty}</td>
-              <td class="right">Rs. ${grandTotalRevenue.toFixed(2)}</td>
-              <td class="right">Rs. ${grandTotalRemaining.toFixed(2)}</td>
-              <td class="right">Rs. ${grandTotalDiscount.toFixed(2)}</td>
+              <td class="right">${currencyPrefix()}${grandTotalRevenue.toFixed(2)}</td>
+              <td class="right">${currencyPrefix()}${grandTotalRemaining.toFixed(2)}</td>
+              <td class="right">${currencyPrefix()}${grandTotalDiscount.toFixed(2)}</td>
               <td></td>
             </tr>
           </tbody>
@@ -390,7 +422,7 @@ const SellerSalesReport = () => {
     w.document.write(html);
     w.document.close();
     setTimeout(() => w.print(), 250);
-  }, [filteredSales, calculateRefundedQty]);
+  }, [filteredSales, startDate, endDate]);
 
   const handleViewInvoice = useCallback((sale) => {
     const html = generateInvoiceHTML(sale, products);
@@ -420,6 +452,12 @@ const SellerSalesReport = () => {
   }, []);
 
   const handleRefundClick = useCallback((sale) => {
+    const prepared = buildRefundItems(sale);
+    if (prepared.length === 0) {
+      alert('No refundable quantity remaining for this sale.');
+      return;
+    }
+    setRefundItems(prepared);
     setRefundTarget(sale);
     setRefundMethod('');
     setRefundReason('');
@@ -568,8 +606,9 @@ const SellerSalesReport = () => {
             >
               <MenuItem value="">All</MenuItem>
               <MenuItem value="Paid">Paid</MenuItem>
-              <MenuItem value="Partial">Partial</MenuItem>
+              <MenuItem value="Partial Paid">Partial</MenuItem>
               <MenuItem value="Unpaid">Unpaid</MenuItem>
+              <MenuItem value="Credit">Credit</MenuItem>
             </TextField>
 
             <TextField
@@ -697,9 +736,9 @@ const SellerSalesReport = () => {
                   <TableCell sx={headerCellSx}>Customer</TableCell>
                   <TableCell sx={headerCellSx}>Customer No</TableCell>
                   <TableCell sx={headerCellSx} align="right">Qty</TableCell>
-                  <TableCell sx={headerCellSx} align="right">Total (Rs)</TableCell>
-                  <TableCell sx={headerCellSx} align="right">Remaining (Rs)</TableCell>
-                  <TableCell sx={headerCellSx} align="right">Discount (Rs)</TableCell>
+                  <TableCell sx={headerCellSx} align="right">Total ({currencyPrefix().trim()})</TableCell>
+                  <TableCell sx={headerCellSx} align="right">Remaining ({currencyPrefix().trim()})</TableCell>
+                  <TableCell sx={headerCellSx} align="right">Discount ({currencyPrefix().trim()})</TableCell>
                   <TableCell sx={headerCellSx}>Status</TableCell>
                   <TableCell sx={headerCellSx} align="center">Warranty</TableCell>
                   <TableCell sx={headerCellSx} align="center">Invoice</TableCell>
@@ -809,22 +848,22 @@ const SellerSalesReport = () => {
                           onClose={() => setTooltipOpen(false)}
                         >
                           <Chip
-                            label={`${sale.items.length} Products`}
+                            label={`${sale.items.length} ${sale.items.length === 1 ? 'product' : 'products'}`}
                             size="small"
                             sx={{ cursor: 'pointer', height: 24 }}
                             onClick={(e) => {
                               setTooltipContent(
                                 <Box sx={{ p: 0.5 }}>
-                                  {sale.items.map(i => {
-                                    const origQty = Number(i.quantity) || 0;
-                                    const refunded = calculateRefundedQty(sale, i.productId);
+                                  {(() => { const refundedByLine = lineRefundedQtys(sale); return sale.items.map((i, lineIdx) => {
+                                    const origQty = toQuantity(i.quantity);
+                                    const refunded = refundedByLine[lineIdx] || 0;
                                     const remaining = origQty - refunded;
                                     return (
-                                      <Typography key={i.productId} variant="caption" display="block">
+                                      <Typography key={`${productKey(i.productId)}-${lineIdx}`} variant="caption" display="block">
                                         {i.productName || '-'} x{remaining}{refunded ? ` (-${refunded} ref)` : ''}
                                       </Typography>
                                     );
-                                  })}
+                                  }); })()}
                                 </Box>
                               );
                               setTooltipAnchorEl(`items-${sale._id}`);
@@ -842,7 +881,7 @@ const SellerSalesReport = () => {
                           onClose={() => setTooltipOpen(false)}
                         >
                           <Chip
-                            label={sale.items.slice(0, 2).map(i => `Rs. ${Number(i.perPiecePrice || 0).toLocaleString()}`).join(', ') + (sale.items.length > 2 ? '...' : '')}
+                            label={sale.items.slice(0, 2).map(i => `${currencyPrefix()}${Number(i.perPiecePrice || 0).toLocaleString()}`).join(', ') + (sale.items.length > 2 ? '...' : '')}
                             size="small"
                             sx={{ cursor: 'pointer', height: 24 }}
                             onClick={(e) => {
@@ -850,7 +889,7 @@ const SellerSalesReport = () => {
                                 <Box sx={{ p: 0.5 }}>
                                   {sale.items.map(i => (
                                     <Typography key={i.productId} variant="caption" display="block">
-                                      {i.productName || '-'}: Rs. {Number(i.perPiecePrice || 0).toLocaleString()}
+                                      {i.productName || '-'}: {currencyPrefix()}{Number(i.perPiecePrice || 0).toLocaleString()}
                                     </Typography>
                                   ))}
                                 </Box>
@@ -865,21 +904,17 @@ const SellerSalesReport = () => {
                       <TableCell sx={cellSx}>{sale.customerName || '-'}</TableCell>
                       <TableCell sx={cellSx}>{sale.customerContact || '-'}</TableCell>
                       <TableCell sx={cellSx} align="right">
-                        {sale.items.reduce((sum, item) => {
-                          const refundedQty = calculateRefundedQty(sale, item.productId);
-                          const remaining = Number(item.quantity || 0) - refundedQty;
-                          return sum + Math.max(0, remaining);
-                        }, 0)}
+                        {soldQtyAfterRefunds(sale)}
                       </TableCell>
-                      <TableCell sx={cellSx} align="right">{sale.netAmount}</TableCell>
+                      <TableCell sx={cellSx} align="right">{saleNetAmount(sale).toLocaleString()}</TableCell>
                       <TableCell sx={cellSx} align="right">
                         <Typography sx={{ color: 'error.main', fontWeight: 600 }}>
-                          Rs. {Math.max(0, Number(sale.netAmount || 0) - Number(sale.paidAmount || 0)).toLocaleString()}
+                          {currencyPrefix()}{saleDueAmount(sale).toLocaleString()}
                         </Typography>
                       </TableCell>
                       <TableCell sx={cellSx} align="right">
                         <Typography sx={{ color: 'warning.main', fontWeight: 500 }}>
-                          Rs. {(Number(sale.discountAmount) || 0).toLocaleString()}
+                          {currencyPrefix()}{(Number(sale.discountAmount) || 0).toLocaleString()}
                         </Typography>
                       </TableCell>
                       <TableCell sx={cellSx}>
@@ -889,28 +924,28 @@ const SellerSalesReport = () => {
                             if (sale.paymentStatus === 'Partial Paid') {
                               const parts = Array.isArray(sale.paymentParts) && sale.paymentParts.length > 0
                                 ? sale.paymentParts
-                                : [{ amount: sale.paidAmount || 0, date: sale.createdAt }];
+                                : [{ amount: salePaidAmount(sale), date: sale.createdAt }];
                               const partsHtml = parts.map((p, i) =>
-                                `Payment ${i + 1}: Rs. ${Number(p.amount || 0).toLocaleString()} (${p.date ? new Date(p.date).toLocaleDateString() : '-'})`
-                              ).join('<br>');
-                              const remaining = Math.max(0, (sale.netAmount || sale.totalAmount || 0) - (sale.paidAmount || 0));
+                                <div key={i}>{`Payment ${i + 1}: ${currencyPrefix()}${toNumber(p.amount).toLocaleString()} (${p.date ? new Date(p.date).toLocaleDateString() : '-'})`}</div>
+                              );
+                              const remaining = saleDueAmount(sale);
                               return (
                                 <div>
                                   <div>{partsHtml}</div>
-                                  <div><strong>Remaining: Rs. {remaining.toLocaleString()}</strong></div>
+                                  <div><strong>Remaining: {currencyPrefix()}{remaining.toLocaleString()}</strong></div>
                                 </div>
                               );
                             } else if (sale.paymentStatus === 'Credit') {
                               return (
                                 <div>
                                   <div>Due Date: {sale.dueDate ? new Date(sale.dueDate).toLocaleDateString() : '-'}</div>
-                                  <div><strong>Amount: Rs. ${(sale.netAmount || sale.totalAmount || 0).toLocaleString()}</strong></div>
+                                  <div><strong>Amount: {currencyPrefix()}{saleNetAmount(sale).toLocaleString()}</strong></div>
                                 </div>
                               );
                             } else if (sale.paymentStatus === 'Unpaid') {
                               return (
                                 <div>
-                                  <div><strong>Unpaid Amount: Rs. ${(sale.netAmount || sale.totalAmount || 0).toLocaleString()}</strong></div>
+                                  <div><strong>Unpaid Amount: {currencyPrefix()}{saleNetAmount(sale).toLocaleString()}</strong></div>
                                 </div>
                               );
                             }
@@ -934,28 +969,28 @@ const SellerSalesReport = () => {
                                 if (sale.paymentStatus === 'Partial Paid') {
                                   const parts = Array.isArray(sale.paymentParts) && sale.paymentParts.length > 0
                                     ? sale.paymentParts
-                                    : [{ amount: sale.paidAmount || 0, date: sale.createdAt }];
+                                    : [{ amount: salePaidAmount(sale), date: sale.createdAt }];
                                   const partsHtml = parts.map((p, i) =>
-                                    `Payment ${i + 1}: Rs. ${Number(p.amount || 0).toLocaleString()} (${p.date ? new Date(p.date).toLocaleDateString() : '-'})`
-                                  ).join('<br>');
-                                  const remaining = Math.max(0, (sale.netAmount || sale.totalAmount || 0) - (sale.paidAmount || 0));
+                                    <div key={i}>{`Payment ${i + 1}: ${currencyPrefix()}${toNumber(p.amount).toLocaleString()} (${p.date ? new Date(p.date).toLocaleDateString() : '-'})`}</div>
+                                  );
+                                  const remaining = saleDueAmount(sale);
                                   return (
                                     <div>
                                       <div>{partsHtml}</div>
-                                      <div><strong>Remaining: Rs. {remaining.toLocaleString()}</strong></div>
+                                      <div><strong>Remaining: {currencyPrefix()}{remaining.toLocaleString()}</strong></div>
                                     </div>
                                   );
                                 } else if (sale.paymentStatus === 'Credit') {
                                   return (
                                     <div>
                                       <div>Due Date: {sale.dueDate ? new Date(sale.dueDate).toLocaleDateString() : '-'}</div>
-                                      <div><strong>Amount: Rs. ${(sale.netAmount || sale.totalAmount || 0).toLocaleString()}</strong></div>
+                                      <div><strong>Amount: {currencyPrefix()}{saleNetAmount(sale).toLocaleString()}</strong></div>
                                     </div>
                                   );
                                 } else if (sale.paymentStatus === 'Unpaid') {
                                   return (
                                     <div>
-                                      <div><strong>Unpaid Amount: Rs. ${(sale.netAmount || sale.totalAmount || 0).toLocaleString()}</strong></div>
+                                      <div><strong>Unpaid Amount: {currencyPrefix()}{saleNetAmount(sale).toLocaleString()}</strong></div>
                                     </div>
                                   );
                                 }

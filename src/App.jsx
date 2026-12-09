@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Provider, useDispatch, useSelector } from 'react-redux';
 import store from './redux/store';
 import { CssBaseline, Box, CircularProgress } from '@mui/material';
@@ -6,11 +6,11 @@ import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { fetchProducts } from './redux/productsSlice';
 import { logoutUser, restoreSession, selectUser, selectIsAdmin, selectIsSeller, selectIsAuthenticated, selectAuthStatus } from './redux/authSlice';
-import Header from './components/Header';
 import './App.css';
 import { DarkModeProvider, useDarkMode } from './context/DarkModeContext';
 import { hasStaffPermission } from './utils/staffPermissions';
 import API from './api/api';
+import { BUSINESS_PROFILE_EVENT, saveBusinessProfileCache } from './utils/businessProfile';
 
 const HomePage = lazy(() => import('./pages/HomePage'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
@@ -42,7 +42,6 @@ const SellerProductList = lazy(() => import('./pages/SellerProductList'));
 const SellerSaleEntry = lazy(() => import('./pages/SellerSaleEntry'));
 const SellerSalesReport = lazy(() => import('./pages/SellerSalesReport'));
 const SellerRefunds = lazy(() => import('./pages/SellerRefunds'));
-const SellerInvoiceGenerator = lazy(() => import('./pages/SellerInvoiceGenerator'));
 const SellerClientDetail = lazy(() => import('./pages/SellerClientDetail'));
 const AdminSalesReport = lazy(() => import('./pages/AdminSalesReport'));
 const AdminRefunds = lazy(() => import('./pages/AdminRefunds'));
@@ -96,18 +95,26 @@ function AppContent() {
     API.get('/business/profile').then((response) => {
       if (!active) return;
       const profile = response.data?.profile || response.data?.businessProfile || response.data?.business || response.data;
-      try {
-        localStorage.setItem(`stockflow:business-profile:${tenantId}`, JSON.stringify({ profile }));
-      } catch (error) { /* invoice generation can still use details stored on a sale */ }
+      saveBusinessProfileCache(tenantId, profile);
     }).catch(() => { /* profile settings are optional for the app to run */ });
     return () => { active = false; };
   }, [isAuthenticated, user?.tenantId, user?.businessId, user?.organizationId]);
 
+  // Re-render every screen when the business profile (name, currency) changes,
+  // so amounts switch to the new currency without a page reload.
+  const [, setProfileVersion] = useState(0);
+  useEffect(() => {
+    const onProfileChanged = () => setProfileVersion(version => version + 1);
+    window.addEventListener(BUSINESS_PROFILE_EVENT, onProfileChanged);
+    return () => window.removeEventListener(BUSINESS_PROFILE_EVENT, onProfileChanged);
+  }, []);
+
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
+      {/* Each page/layout renders its own <Header>; rendering one here too stacked
+          two fixed app bars and doubled the admin notification polling. */}
       <Box sx={{ width: '100%', p: { xs: 1, md: 2 } }}>
-        <Header darkMode={darkMode} setDarkMode={setDarkMode} user={user} handleLogout={handleLogout} />
         <Suspense
           fallback={
             <Box sx={{ display: 'grid', placeItems: 'center', minHeight: '50vh' }}>
@@ -157,7 +164,6 @@ function AppContent() {
             <Route path="product-list" element={<StaffPermissionRoute user={user} module="products"><SellerProductList /></StaffPermissionRoute>} />
             <Route path="sale-entry" element={<StaffPermissionRoute user={user} module="sales" action="create" anyOf={[["sales", "update"], ["refunds", "create"], ["refunds", "update"], ["warrantyClaims", "create"], ["warrantyClaims", "update"]]}><SellerSaleEntry /></StaffPermissionRoute>} />
             <Route path="sales-report" element={<StaffPermissionRoute user={user} module="sales" action="read" anyOf={[["sales", "update"], ["refunds", "create"], ["refunds", "update"], ["warrantyClaims", "create"], ["warrantyClaims", "update"]]}><SellerSalesReport /></StaffPermissionRoute>} />
-            <Route path="generate-invoice" element={<SellerInvoiceGenerator />} />
             <Route path="clients" element={<StaffPermissionRoute user={user} module="customers"><SellerClientDetail sellerId={user?._id} /></StaffPermissionRoute>} />
             <Route path="customer-ledger" element={<StaffPermissionRoute user={user} module="customerLedger"><CustomerLedger /></StaffPermissionRoute>} />
             <Route path="customer-statement/:customerId" element={<StaffPermissionRoute user={user} module="customerLedger"><CustomerStatement /></StaffPermissionRoute>} />

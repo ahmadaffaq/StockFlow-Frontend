@@ -50,6 +50,8 @@ import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import Tooltip from '@mui/material/Tooltip';
 import AddPaymentModal from '../components/AddPaymentModal';
 import { generateInvoiceHTML as utilGenerateInvoiceHTML } from '../utils/invoiceUtils';
+import { getBusinessDetails, escapeHtml, currencyPrefix } from '../utils/businessProfile';
+import { toNumber, roundMoney, saleNetAmount, salePaidAmount, saleDueAmount, localDateKey, startOfLocalDay, endOfLocalDay } from '../utils/money';
 
 const SellerClientDetail = ({ sellerId: propSellerId }) => {
   const { darkMode } = useDarkMode();
@@ -199,8 +201,8 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
         let filteredInvoices = allInvoices.filter(i => String(i.sellerId?._id || i.sellerId) === String(sellerId));
         // Apply client-side date filters because backend does not support start/end query params here
         if (startDate || endDate) {
-          const start = startDate ? new Date(startDate + 'T00:00:00') : null;
-          const end = endDate ? new Date(endDate + 'T23:59:59') : null;
+          const start = startDate ? startOfLocalDay(startDate) : null;
+          const end = endDate ? endOfLocalDay(endDate) : null;
           filteredInvoices = filteredInvoices.filter(i => {
             const created = new Date(i.date || i.createdAt || Date.now());
             if (start && created < start) return false;
@@ -285,9 +287,11 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
       cust.invoices.forEach(inv => {
         if (inv.paymentParts && Array.isArray(inv.paymentParts)) {
           inv.paymentParts.forEach(part => {
+            const amount = toNumber(part?.amount);
+            if (amount <= 0) return;
             invoicePayments.push({
               date: part.date || inv.createdAt,
-              amount: part.amount,
+              amount,
               notes: 'Smart Payment Allocation',
               paymentMethod: inv.paymentMethod || 'Cash',
               invoiceNumber: inv.invoiceNumber || String(inv._id).slice(-6)
@@ -317,26 +321,41 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
 
         });
         const ledgerEntries = Array.isArray(res.data) ? res.data : [];
-        // Filter only payment entries
+        // Only real payment entries: refunds, returns and bad-debt write-offs are
+        // also credits on the ledger but are not money received.
         formalPayments = ledgerEntries.filter(entry => {
-          return entry.transactionType === 'Payment' || entry.type === 'Payment' || entry.credit > 0;
+          return entry.transactionType === 'Payment' || entry.type === 'Payment';
         }).map(entry => ({
           date: entry.transactionDate || entry.date || new Date().toISOString(),
-          amount: entry.credit || entry.amount || 0,
+          amount: toNumber(entry.credit) || toNumber(entry.amount),
           notes: entry.description || entry.notes || 'Smart Payment Allocation',
           paymentMethod: entry.paymentMethod || 'Cash',
           invoiceNumber: entry.reference || '-'
-        }));
+        })).filter(entry => entry.amount > 0);
       } catch (e) {
         console.error('Failed to fetch customer ledger:', e);
       }
     }
 
-    // Merge both arrays. Since paymentParts represent the exact invoice-level allocation,
-    // we use invoicePayments primarily for walk-ins, but combine them.
-    // To avoid duplicates if formal ledger recorded the same event, we can just deduplicate by amount and date if needed,
-    // but for walk-in customers formalPayments will just be empty.
-    const combinedPayments = [...invoicePayments, ...formalPayments];
+    // Merge both sources. A payment allocated to an invoice (paymentParts) is usually
+    // also recorded on the customer ledger, so drop a ledger payment when an invoice
+    // payment with the same amount on the same local day was already listed.
+    const paymentKey = (payment) => `${roundMoney(payment.amount)}|${localDateKey(payment.date)}`;
+    const invoicePaymentCounts = new Map();
+    invoicePayments.forEach(payment => {
+      const key = paymentKey(payment);
+      invoicePaymentCounts.set(key, (invoicePaymentCounts.get(key) || 0) + 1);
+    });
+    const uniqueFormalPayments = formalPayments.filter(payment => {
+      const key = paymentKey(payment);
+      const remaining = invoicePaymentCounts.get(key) || 0;
+      if (remaining > 0) {
+        invoicePaymentCounts.set(key, remaining - 1);
+        return false;
+      }
+      return true;
+    });
+    const combinedPayments = [...invoicePayments, ...uniqueFormalPayments];
     setCustomerPayments(combinedPayments);
   }, []);
 
@@ -488,7 +507,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
     invoices.forEach(inv => {
       const d = new Date(inv.date || inv.createdAt || Date.now());
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      m[key] = (m[key] || 0) + Number(inv.totalAmount || inv.netAmount || 0);
+      m[key] = (m[key] || 0) + saleNetAmount(inv);
     });
     return Object.entries(m)
       .sort((a, b) => b[0].localeCompare(a[0]))
@@ -504,7 +523,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
     let unpaidFromPartial = 0; // remaining unpaid amount from partial invoices
 
     invoices.forEach(inv => {
-      const net = Number(inv.netAmount || inv.totalAmount || 0);
+      const net = saleNetAmount(inv);
       totalNet += net;
       const status = (inv.paymentStatus || '').toString();
       if (status === 'Paid') {
@@ -512,12 +531,12 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
       } else if (status === 'Unpaid' || !status) {
         unpaidFull += net;
       } else if (status.toLowerCase().includes('partial')) {
-        const paidAmt = Number(inv.paidAmount || inv.cashAmount || 0);
+        const paidAmt = salePaidAmount(inv);
         partialPaid += paidAmt;
         unpaidFromPartial += Math.max(0, net - paidAmt);
       } else {
         // fallback: treat based on paidAmount
-        const paidAmt = Number(inv.paidAmount || inv.cashAmount || 0);
+        const paidAmt = salePaidAmount(inv);
         if (paidAmt >= net) paidFull += net; else if (paidAmt > 0) { partialPaid += paidAmt; unpaidFromPartial += (net - paidAmt); } else unpaidFull += net;
       }
     });
@@ -537,7 +556,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
     invoices.forEach(inv => {
       const d = new Date(inv.date || inv.createdAt || Date.now());
       const key = `${d.getFullYear()}`;
-      y[key] = (y[key] || 0) + Number(inv.totalAmount || inv.netAmount || 0);
+      y[key] = (y[key] || 0) + saleNetAmount(inv);
     });
     return Object.entries(y)
       .sort((a, b) => b[0].localeCompare(a[0]))
@@ -551,7 +570,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
       const d = new Date(inv.date || inv.createdAt || Date.now());
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       if (!m[key]) m[key] = { totalNet: 0, paidFull: 0, partialPaid: 0, unpaidFull: 0, unpaidFromPartial: 0 };
-      const net = Number(inv.netAmount || inv.totalAmount || 0);
+      const net = saleNetAmount(inv);
       m[key].totalNet += net;
       const status = (inv.paymentStatus || '').toString();
       if (status === 'Paid') {
@@ -559,11 +578,11 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
       } else if (status === 'Unpaid' || !status) {
         m[key].unpaidFull += net;
       } else if (status.toLowerCase().includes('partial')) {
-        const paidAmt = Number(inv.paidAmount || inv.cashAmount || 0);
+        const paidAmt = salePaidAmount(inv);
         m[key].partialPaid += paidAmt;
         m[key].unpaidFromPartial += Math.max(0, net - paidAmt);
       } else {
-        const paidAmt = Number(inv.paidAmount || inv.cashAmount || 0);
+        const paidAmt = salePaidAmount(inv);
         if (paidAmt >= net) m[key].paidFull += net;
         else if (paidAmt > 0) { m[key].partialPaid += paidAmt; m[key].unpaidFromPartial += (net - paidAmt); }
         else m[key].unpaidFull += net;
@@ -579,7 +598,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
       const d = new Date(inv.date || inv.createdAt || Date.now());
       const key = `${d.getFullYear()}`;
       if (!y[key]) y[key] = { totalNet: 0, paidFull: 0, partialPaid: 0, unpaidFull: 0, unpaidFromPartial: 0 };
-      const net = Number(inv.netAmount || inv.totalAmount || 0);
+      const net = saleNetAmount(inv);
       y[key].totalNet += net;
       const status = (inv.paymentStatus || '').toString();
       if (status === 'Paid') {
@@ -587,11 +606,11 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
       } else if (status === 'Unpaid' || !status) {
         y[key].unpaidFull += net;
       } else if (status.toLowerCase().includes('partial')) {
-        const paidAmt = Number(inv.paidAmount || inv.cashAmount || 0);
+        const paidAmt = salePaidAmount(inv);
         y[key].partialPaid += paidAmt;
         y[key].unpaidFromPartial += Math.max(0, net - paidAmt);
       } else {
-        const paidAmt = Number(inv.paidAmount || inv.cashAmount || 0);
+        const paidAmt = salePaidAmount(inv);
         if (paidAmt >= net) y[key].paidFull += net;
         else if (paidAmt > 0) { y[key].partialPaid += paidAmt; y[key].unpaidFromPartial += (net - paidAmt); }
         else y[key].unpaidFull += net;
@@ -601,9 +620,19 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
   }, [invoices]);
 
   const totalRevenue = useMemo(
-    () => invoices.reduce((sum, inv) => sum + Number(inv.netAmount || inv.totalAmount || 0), 0),
+    () => invoices.reduce((sum, inv) => sum + saleNetAmount(inv), 0),
     [invoices]
   );
+
+  // Summary cards: the selected customer's invoices, or every customer's
+  // invoices for this seller when none is selected (previously showed 0).
+  const summaryCards = useMemo(() => {
+    const source = selectedCustomer ? invoices : customers.flatMap(c => c.invoices || []);
+    const revenue = source.reduce((sum, inv) => sum + saleNetAmount(inv), 0);
+    const paid = source.reduce((sum, inv) => sum + Math.min(salePaidAmount(inv), saleNetAmount(inv)), 0);
+    return { count: source.length, revenue, paid };
+  }, [selectedCustomer, invoices, customers]);
+  const formatRs = (value) => `${currencyPrefix()}${Math.round(Number(value) || 0).toLocaleString()}`;
 
   // Generate print HTML for invoices
   const generatePrintHTML = () => {
@@ -618,8 +647,8 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
         const shortInv = inv.invoiceNumber || (inv._id ? inv._id.toString().slice(-6) : '-');
         const invDate = new Date(inv.date || inv.createdAt).toLocaleDateString() || '-';
         const itemsList = (inv.items || []).map(i => i.productName || i.SKU || 'Item').join('; ');
-        const pricesList = (inv.items || []).map(i => `Rs. ${Number(i.perPiecePrice || 0).toLocaleString()}`).join('; ');
-        const amount = Number(inv.totalAmount || inv.netAmount || 0);
+        const pricesList = (inv.items || []).map(i => `${currencyPrefix()}${Number(i.perPiecePrice || 0).toLocaleString()}`).join('; ');
+        const amount = saleNetAmount(inv);
         const status = inv.paymentStatus || '-';
         const method = inv.paymentMethod || '-';
 
@@ -632,7 +661,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
             <td style="padding:10px;border-bottom:1px solid #ddd;font-size:11px;">${pricesList || '-'}</td>
             <td style="padding:10px;border-bottom:1px solid #ddd;">${method}</td>
             <td style="padding:10px;border-bottom:1px solid #ddd;">${status}</td>
-            <td style="padding:1px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">Rs. ${amount.toLocaleString()}</td>
+            <td style="padding:1px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">${currencyPrefix()}${amount.toLocaleString()}</td>
           </tr>
         `;
       })
@@ -643,7 +672,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
         ([month, total]) =>
           `<tr>
             <td style="padding:8px;border-bottom:1px solid #ddd;">${month}</td>
-            <td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;">Rs. ${total.toLocaleString()}</td>
+            <td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;">${currencyPrefix()}${total.toLocaleString()}</td>
           </tr>`
       )
       .join('');
@@ -653,7 +682,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
         ([year, total]) =>
           `<tr>
             <td style="padding:8px;border-bottom:1px solid #ddd;">${year}</td>
-            <td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;">Rs. ${total.toLocaleString()}</td>
+            <td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;">${currencyPrefix()}${total.toLocaleString()}</td>
           </tr>`
       )
       .join('');
@@ -694,7 +723,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
           <div class="info-section">
             <p><strong>Customer:</strong> ${customerName} ${customerEmail && customerEmail !== '-' ? `(${customerEmail})` : ''}</p>
             <p><strong>Date Range:</strong> ${dateRange}</p>
-            <p><strong>Total Invoices:</strong> ${invoices.length} | <strong>Total Revenue:</strong> Rs. ${totalRevenue.toLocaleString()}</p>
+            <p><strong>Total Invoices:</strong> ${invoices.length} | <strong>Total Revenue:</strong> ${currencyPrefix()}${totalRevenue.toLocaleString()}</p>
           </div>
 
           <h2>Invoice Details</h2>
@@ -715,7 +744,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
               ${invoicesHTML}
               <tr class="total-row">
                 <td colspan="7" style="text-align:right;padding:12px;">TOTAL</td>
-                <td style="text-align:right;padding:1px;">Rs. ${totalRevenue.toLocaleString()}</td>
+                <td style="text-align:right;padding:1px;">${currencyPrefix()}${totalRevenue.toLocaleString()}</td>
               </tr>
             </tbody>
           </table>
@@ -774,9 +803,9 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
       <tr>
         <td style="padding:8px;border-bottom:1px solid #eee;">${(() => { const n = (it.productName || it.SKU || 'Item'); const w = n.trim().split(/\s+/); return w.length <= 4 ? n : `<span style="display:block;line-height:1.3">${w.slice(0,4).join(' ')}</span><span style="display:block;line-height:1.3">${w.slice(4).join(' ')}</span>`; })()}</td>
         <td style="padding:8px;border-bottom:1px solid #eee;text-align:center;">${it.quantity}</td>
-        <td style="padding:8px;border-bottom:1px solid #eee;text-align:right;">Rs. ${Number(it.perPiecePrice || 0).toLocaleString()}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:right;">${currencyPrefix()}${Number(it.perPiecePrice || 0).toLocaleString()}</td>
         <td style="padding:8px;border-bottom:1px solid #eee;text-align:right;">${warrantyText}</td>
-        <td style="padding:8px;border-bottom:1px solid #eee;text-align:right;">Rs. ${Number(it.subtotal || (it.perPiecePrice * it.quantity) || 0).toLocaleString()}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:right;">${currencyPrefix()}${Number(it.subtotal || (it.perPiecePrice * it.quantity) || 0).toLocaleString()}</td>
       </tr>`;
     }).join('');
 
@@ -798,7 +827,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
               ${itemsHTML}
               <tr>
                 <td colspan="4" style="text-align:right;padding:8px;font-weight:bold;border-top:2px solid #ddd;">Total</td>
-                <td style="text-align:right;padding:8px;font-weight:bold;border-top:2px solid #ddd;">Rs. ${Number(inv.netAmount || inv.totalAmount || 0).toLocaleString()}</td>
+                <td style="text-align:right;padding:8px;font-weight:bold;border-top:2px solid #ddd;">${currencyPrefix()}${saleNetAmount(inv).toLocaleString()}</td>
               </tr>
             </tbody>
           </table>
@@ -823,7 +852,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
           <td>${refundDate}</td>
           <td>${items}</td>
           <td class="text-right">${ref.totalRefundQty || 0}</td>
-          <td class="text-right">Rs. ${refAmount.toLocaleString()}</td>
+          <td class="text-right">${currencyPrefix()}${refAmount.toLocaleString()}</td>
         </tr>
       `;
     }).join('');
@@ -858,8 +887,8 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
         <body>
           <div class="header">
             <h1>REFUND INVOICE</h1>
-            <p>New Adil Electric Concern</p>
-            <p>4-B Jamiat Center, Lahore</p>
+            <p>${escapeHtml(getBusinessDetails().name)}</p>
+            <p>${escapeHtml([getBusinessDetails().address, getBusinessDetails().city].filter(Boolean).join(', '))}</p>
             <p>Invoice #${invoiceNum}</p>
           </div>
 
@@ -884,14 +913,14 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
               <tr class="total-row">
                 <td colspan="3" class="text-right">TOTAL REFUNDED</td>
                 <td class="text-right">${totalRefundQty}</td>
-                <td class="text-right total-amount">Rs. ${totalRefundAmount.toLocaleString()}</td>
+                <td class="text-right total-amount">${currencyPrefix()}${totalRefundAmount.toLocaleString()}</td>
               </tr>
             </tbody>
           </table>
 
           <div class="summary-info">
             <div><span>Total Qty:</span> <span>${totalRefundQty} pcs</span></div>
-            <div><span>Total Refund:</span> <span>Rs. ${totalRefundAmount.toLocaleString()}</span></div>
+            <div><span>Total Refund:</span> <span>${currencyPrefix()}${totalRefundAmount.toLocaleString()}</span></div>
             <div><span>Generated:</span> <span>${new Date().toLocaleString()}</span></div>
           </div>
 
@@ -971,11 +1000,11 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
             </div>
             <div class="detail-row">
               <div class="detail-label">Company Name:</div>
-              <div class="detail-value">New Adil Electric Concern</div>
+              <div class="detail-value">${escapeHtml(getBusinessDetails().name)}</div>
             </div>
             <div class="detail-row">
               <div class="detail-label">Address:</div>
-              <div class="detail-value">4-B, Jamiat Center, Shah Alam Market, Lahore, Pakistan</div>
+              <div class="detail-value">${escapeHtml([getBusinessDetails().address, getBusinessDetails().city].filter(Boolean).join(', ') || '-')}</div>
             </div>
           </div>
 
@@ -1007,15 +1036,15 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
             </div>
             <div class="summary-stat">
               <span class="label">Total Amount:</span>
-              <span class="value">Rs. ${(cust.invoices || []).reduce((s, i) => s + Number(i.totalAmount || i.netAmount || 0), 0).toLocaleString()}</span>
+              <span class="value">${currencyPrefix()}${(cust.invoices || []).reduce((s, i) => s + saleNetAmount(i), 0).toLocaleString()}</span>
             </div>
             <div class="summary-stat">
               <span class="label">Paid Amount:</span>
-              <span class="value">Rs. ${(cust.invoices || []).reduce((s, i) => s + Number(i.paidAmount || i.cashAmount || 0), 0).toLocaleString()}</span>
+              <span class="value">${currencyPrefix()}${(cust.invoices || []).reduce((s, i) => s + salePaidAmount(i), 0).toLocaleString()}</span>
             </div>
             <div class="summary-stat">
               <span class="label">Outstanding:</span>
-              <span class="value">Rs. ${(cust.invoices || []).reduce((s, i) => s + Math.max(0, Number(i.totalAmount || i.netAmount || 0) - Number(i.paidAmount || i.cashAmount || 0)), 0).toLocaleString()}</span>
+              <span class="value">${currencyPrefix()}${(cust.invoices || []).reduce((s, i) => s + saleDueAmount(i), 0).toLocaleString()}</span>
             </div>
           </div>
 
@@ -1051,24 +1080,24 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
     allInvoices.forEach(inv => {
       const d = new Date(inv.date || inv.createdAt || Date.now());
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      monthlyTotalsAll[key] = (monthlyTotalsAll[key] || 0) + Number(inv.totalAmount || inv.netAmount || 0);
+      monthlyTotalsAll[key] = (monthlyTotalsAll[key] || 0) + saleNetAmount(inv);
     });
     const sortedMonthlyTotals = Object.entries(monthlyTotalsAll).sort((a, b) => b[0].localeCompare(a[0])).reduce((acc, [k, v]) => ({ ...acc, [k]: v }), {});
     const yearlyTotalsAll = {};
     allInvoices.forEach(inv => {
       const d = new Date(inv.date || inv.createdAt || Date.now());
       const key = `${d.getFullYear()}`;
-      yearlyTotalsAll[key] = (yearlyTotalsAll[key] || 0) + Number(inv.netAmount || inv.totalAmount || 0);
+      yearlyTotalsAll[key] = (yearlyTotalsAll[key] || 0) + saleNetAmount(inv);
     });
     const sortedYearlyTotals = Object.entries(yearlyTotalsAll).sort((a, b) => b[0].localeCompare(a[0])).reduce((acc, [k, v]) => ({ ...acc, [k]: v }), {});
-    const grandTotal = allInvoices.reduce((sum, inv) => sum + Number(inv.netAmount || inv.totalAmount || 0), 0);
+    const grandTotal = allInvoices.reduce((sum, inv) => sum + saleNetAmount(inv), 0);
     const customersHTML = customers.map((cust, idx) => {
-      const custTotal = (cust.invoices || []).reduce((sum, inv) => sum + Number(inv.netAmount || inv.totalAmount || 0), 0);
-      return `<tr><td style="padding:10px;border-bottom:1px solid #ddd;text-align:center;">${idx + 1}</td><td style="padding:10px;border-bottom:1px solid #ddd;font-weight:bold;">${cust.name}</td><td style="padding:10px;border-bottom:1px solid #ddd;">${cust.email || '-'}</td><td style="padding:10px;border-bottom:1px solid #ddd;">${cust.contact || '-'}</td><td style="padding:10px;border-bottom:1px solid #ddd;text-align:center;">${cust.invoices?.length || 0}</td><td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">Rs. ${custTotal.toLocaleString()}</td></tr>`;
+      const custTotal = (cust.invoices || []).reduce((sum, inv) => sum + saleNetAmount(inv), 0);
+      return `<tr><td style="padding:10px;border-bottom:1px solid #ddd;text-align:center;">${idx + 1}</td><td style="padding:10px;border-bottom:1px solid #ddd;font-weight:bold;">${cust.name}</td><td style="padding:10px;border-bottom:1px solid #ddd;">${cust.email || '-'}</td><td style="padding:10px;border-bottom:1px solid #ddd;">${cust.contact || '-'}</td><td style="padding:10px;border-bottom:1px solid #ddd;text-align:center;">${cust.invoices?.length || 0}</td><td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">${currencyPrefix()}${custTotal.toLocaleString()}</td></tr>`;
     }).join('');
-    const monthlyHTML = Object.entries(sortedMonthlyTotals).map(([month, total]) => `<tr><td style="padding:8px;border-bottom:1px solid #ddd;">${month}</td><td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">Rs. ${total.toLocaleString()}</td></tr>`).join('');
-    const yearlyHTML = Object.entries(sortedYearlyTotals).map(([year, total]) => `<tr><td style="padding:8px;border-bottom:1px solid #ddd;">${year}</td><td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">Rs. ${total.toLocaleString()}</td></tr>`).join('');
-    return `<html><head><title>All Customers Sales Report</title><style>* { margin: 0; padding: 0; } body { font-family: Arial, sans-serif; background: #fff; color: #333; padding: 30px; line-height: 1.8; } .header { text-align: center; margin-bottom: 30px; border-bottom: 3px solid #1976d2; padding-bottom: 20px; } .header h1 { color: #1976d2; font-size: 26px; margin-bottom: 10px; font-weight: 800; } .header p { font-size: 12px; margin: 3px 0; color: #666; } .seller-section { background: #f0f7ff; padding: 15px; border-left: 4px solid #1976d2; margin-bottom: 25px; border-radius: 4px; } .seller-section h3 { color: #1976d2; font-size: 14px; margin-bottom: 8px; font-weight: 700; } .seller-section p { font-size: 12px; margin: 4px 0; color: #555; } .summary-section { background: #fff9f0; padding: 15px; border-left: 4px solid #ff9800; margin-bottom: 25px; border-radius: 4px; } .summary-section h3 { color: #ff9800; font-size: 14px; margin-bottom: 8px; font-weight: 700; } .summary-stat { display: flex; justify-content: space-between; font-size: 12px; margin: 6px 0; padding: 4px 0; border-bottom: 1px solid #ffe0b2; } .summary-stat .label { font-weight: 600; } .summary-stat .value { font-weight: 700; color: #1976d2; } h2 { color: #1976d2; font-size: 16px; margin-top: 25px; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 2px solid #ddd; } table { width: 100%; border-collapse: collapse; margin: 15px 0; } th { background-color: #1976d2; color: white; padding: 12px; text-align: left; font-weight: bold; font-size: 13px; } td { padding: 10px; font-size: 12px; } tr:nth-child(even) { background-color: #f9f9f9; } .total-row { background-color: #e8f4f8; font-weight: bold; } .total-row td { padding: 12px; border-top: 2px solid #1976d2; } .footer { margin-top: 30px; text-align: center; font-size: 11px; color: #999; border-top: 1px solid #ddd; padding-top: 15px; } @media print { body { padding: 0; } }</style></head><body><div class="header"><h1>All Customers Sales Report</h1><p>Generated: ${new Date().toLocaleString()}</p></div><div class="seller-section"><h3>Seller Information</h3><p style="font-size: 12px; margin: 4px 0; color: #555;"><strong>Seller ID:</strong> ${sellerId}</p><p style="font-size: 12px; margin: 4px 0; color: #555;"><strong>Company Name:</strong> New Adil Electric Concern</p><p style="font-size: 12px; margin: 4px 0; color: #555;"><strong>Address:</strong> 4-B, Jamiat Center, Shah Alam Market, Lahore, Pakistan</p></div><div class="summary-section"><h3>Sales Summary</h3><div class="summary-stat"><span class="label">Total Customers:</span><span class="value">${customers.length}</span></div><div class="summary-stat"><span class="label">Total Invoices:</span><span class="value">${allInvoices.length}</span></div><div class="summary-stat"><span class="label">Total Sales Amount:</span><span class="value">Rs. ${grandTotal.toLocaleString()}</span></div></div><h2>Customer Details & Sales</h2><table><thead><tr><th style="width:5%">S/N</th><th style="width:25%">Customer Name</th><th style="width:25%">Email</th><th style="width:20%">Contact</th><th style="width:10%;text-align:center;">Invoices</th><th style="width:15%;text-align:right;">Total Sales</th></tr></thead><tbody>${customersHTML}<tr class="total-row"><td colspan="5" style="text-align:right;padding:12px;">TOTAL</td><td style="text-align:right;padding:12px;">Rs. ${grandTotal.toLocaleString()}</td></tr></tbody></table><h2>Monthly Sales Breakdown</h2><table><thead><tr><th style="width:50%">Month</th><th style="width:50%;text-align:right;">Total Sales</th></tr></thead><tbody>${monthlyHTML || '<tr><td colspan="2" style="text-align:center;padding:12px;">No sales data</td></tr>'}</tbody></table><h2>Yearly Sales Breakdown</h2><table><thead><tr><th style="width:50%">Year</th><th style="width:50%;text-align:right;">Total Sales</th></tr></thead><tbody>${yearlyHTML || '<tr><td colspan="2" style="text-align:center;padding:12px;">No sales data</td></tr>'}</tbody></table><div class="footer"><p>This is an automated sales report for all customers. For any discrepancies, please verify with the seller.</p></div></body></html>`;
+    const monthlyHTML = Object.entries(sortedMonthlyTotals).map(([month, total]) => `<tr><td style="padding:8px;border-bottom:1px solid #ddd;">${month}</td><td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">${currencyPrefix()}${total.toLocaleString()}</td></tr>`).join('');
+    const yearlyHTML = Object.entries(sortedYearlyTotals).map(([year, total]) => `<tr><td style="padding:8px;border-bottom:1px solid #ddd;">${year}</td><td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">${currencyPrefix()}${total.toLocaleString()}</td></tr>`).join('');
+    return `<html><head><title>All Customers Sales Report</title><style>* { margin: 0; padding: 0; } body { font-family: Arial, sans-serif; background: #fff; color: #333; padding: 30px; line-height: 1.8; } .header { text-align: center; margin-bottom: 30px; border-bottom: 3px solid #1976d2; padding-bottom: 20px; } .header h1 { color: #1976d2; font-size: 26px; margin-bottom: 10px; font-weight: 800; } .header p { font-size: 12px; margin: 3px 0; color: #666; } .seller-section { background: #f0f7ff; padding: 15px; border-left: 4px solid #1976d2; margin-bottom: 25px; border-radius: 4px; } .seller-section h3 { color: #1976d2; font-size: 14px; margin-bottom: 8px; font-weight: 700; } .seller-section p { font-size: 12px; margin: 4px 0; color: #555; } .summary-section { background: #fff9f0; padding: 15px; border-left: 4px solid #ff9800; margin-bottom: 25px; border-radius: 4px; } .summary-section h3 { color: #ff9800; font-size: 14px; margin-bottom: 8px; font-weight: 700; } .summary-stat { display: flex; justify-content: space-between; font-size: 12px; margin: 6px 0; padding: 4px 0; border-bottom: 1px solid #ffe0b2; } .summary-stat .label { font-weight: 600; } .summary-stat .value { font-weight: 700; color: #1976d2; } h2 { color: #1976d2; font-size: 16px; margin-top: 25px; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 2px solid #ddd; } table { width: 100%; border-collapse: collapse; margin: 15px 0; } th { background-color: #1976d2; color: white; padding: 12px; text-align: left; font-weight: bold; font-size: 13px; } td { padding: 10px; font-size: 12px; } tr:nth-child(even) { background-color: #f9f9f9; } .total-row { background-color: #e8f4f8; font-weight: bold; } .total-row td { padding: 12px; border-top: 2px solid #1976d2; } .footer { margin-top: 30px; text-align: center; font-size: 11px; color: #999; border-top: 1px solid #ddd; padding-top: 15px; } @media print { body { padding: 0; } }</style></head><body><div class="header"><h1>All Customers Sales Report</h1><p>Generated: ${new Date().toLocaleString()}</p></div><div class="seller-section"><h3>Seller Information</h3><p style="font-size: 12px; margin: 4px 0; color: #555;"><strong>Seller ID:</strong> ${sellerId}</p><p style="font-size: 12px; margin: 4px 0; color: #555;"><strong>Company Name:</strong> ${escapeHtml(getBusinessDetails().name)}</p><p style="font-size: 12px; margin: 4px 0; color: #555;"><strong>Address:</strong> ${escapeHtml([getBusinessDetails().address, getBusinessDetails().city].filter(Boolean).join(', ') || '-')}</p></div><div class="summary-section"><h3>Sales Summary</h3><div class="summary-stat"><span class="label">Total Customers:</span><span class="value">${customers.length}</span></div><div class="summary-stat"><span class="label">Total Invoices:</span><span class="value">${allInvoices.length}</span></div><div class="summary-stat"><span class="label">Total Sales Amount:</span><span class="value">${currencyPrefix()}${grandTotal.toLocaleString()}</span></div></div><h2>Customer Details & Sales</h2><table><thead><tr><th style="width:5%">S/N</th><th style="width:25%">Customer Name</th><th style="width:25%">Email</th><th style="width:20%">Contact</th><th style="width:10%;text-align:center;">Invoices</th><th style="width:15%;text-align:right;">Total Sales</th></tr></thead><tbody>${customersHTML}<tr class="total-row"><td colspan="5" style="text-align:right;padding:12px;">TOTAL</td><td style="text-align:right;padding:12px;">${currencyPrefix()}${grandTotal.toLocaleString()}</td></tr></tbody></table><h2>Monthly Sales Breakdown</h2><table><thead><tr><th style="width:50%">Month</th><th style="width:50%;text-align:right;">Total Sales</th></tr></thead><tbody>${monthlyHTML || '<tr><td colspan="2" style="text-align:center;padding:12px;">No sales data</td></tr>'}</tbody></table><h2>Yearly Sales Breakdown</h2><table><thead><tr><th style="width:50%">Year</th><th style="width:50%;text-align:right;">Total Sales</th></tr></thead><tbody>${yearlyHTML || '<tr><td colspan="2" style="text-align:center;padding:12px;">No sales data</td></tr>'}</tbody></table><div class="footer"><p>This is an automated sales report for all customers. For any discrepancies, please verify with the seller.</p></div></body></html>`;
   };
 
   const handlePrintCustomerDetail = () => {
@@ -1186,7 +1215,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                     Total Invoices
                   </Typography>
                   <Typography variant="h5" sx={{ fontWeight: 700, color: darkMode ? '#fff' : '#1a1a1a', fontSize: { xs: '1.25rem', sm: '1.5rem' } }}>
-                    {invoices.length}
+                    {summaryCards.count}
                   </Typography>
                 </Box>
                 <Avatar sx={{ bgcolor: '#2e7d32', width: { xs: 40, sm: 48 }, height: { xs: 40, sm: 48 } }}>
@@ -1214,7 +1243,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                     Total Revenue
                   </Typography>
                   <Typography variant="h5" sx={{ fontWeight: 700, color: darkMode ? '#fff' : '#1a1a1a', fontSize: { xs: '1.25rem', sm: '1.5rem' } }}>
-                    Rs. {(totalRevenue / 1000).toFixed(1)}k
+                    {formatRs(summaryCards.revenue)}
                   </Typography>
                 </Box>
                 <Avatar sx={{ bgcolor: '#ed6c02', width: { xs: 40, sm: 48 }, height: { xs: 40, sm: 48 } }}>
@@ -1242,7 +1271,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                     Paid Amount
                   </Typography>
                   <Typography variant="h5" sx={{ fontWeight: 700, color: darkMode ? '#fff' : '#1a1a1a', fontSize: { xs: '1.25rem', sm: '1.5rem' } }}>
-                    Rs. {(paymentProgress.totalPaid / 1000).toFixed(1)}k
+                    {formatRs(summaryCards.paid)}
                   </Typography>
                 </Box>
                 <Avatar sx={{ bgcolor: '#9c27b0', width: { xs: 40, sm: 48 }, height: { xs: 40, sm: 48 } }}>
@@ -1742,8 +1771,8 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                               </Typography>
                             </Box>
                             <Typography variant="caption" sx={{ color: 'error.main', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 0.5, fontSize: { xs: '0.7rem', sm: '0.75rem' } }}>
-                              <ReceiptIcon sx={{ fontSize: { xs: 12, sm: 14 } }} /> Remaining Amount of Invoices: Rs. {((selectedCustomer.invoices || []).reduce((sum, inv) => {
-                                const remaining = Math.max(0, Number(inv.netAmount || inv.totalAmount || 0) - Number(inv.paidAmount || 0));
+                              <ReceiptIcon sx={{ fontSize: { xs: 12, sm: 14 } }} /> Remaining Amount of Invoices: {currencyPrefix()}{((selectedCustomer.invoices || []).reduce((sum, inv) => {
+                                const remaining = saleDueAmount(inv);
                                 return sum + remaining;
                               }, 0)).toLocaleString()}
                             </Typography>
@@ -2154,7 +2183,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                               const remaining = origQty - refunded;
                               return `${i.productName || i.SKU || '-'} x${remaining}${refunded ? ` (-${refunded} ref)` : ''}`;
                             }).filter(Boolean).slice(0, 3).join(', ');
-                            const priceList = (inv.items || []).map(i => Number(i.perPiecePrice || 0)).slice(0, 3).map(p => `Rs. ${p.toLocaleString()}`).join(', ');
+                            const priceList = (inv.items || []).map(i => Number(i.perPiecePrice || 0)).slice(0, 3).map(p => `${currencyPrefix()}${p.toLocaleString()}`).join(', ');
 
                             // Calculate warranty status
                             const created = new Date(inv.createdAt);
@@ -2266,11 +2295,11 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                                     </Tooltip>
                                   )}
                                 </TableCell>
-                                <TableCell align="right" sx={cellSx}>Rs. {Number(inv.paidAmount || 0).toLocaleString()}</TableCell>
-                                <TableCell align="right" sx={cellSx}>Rs. {Math.max(0, Number(inv.netAmount || inv.totalAmount || 0) - Number(inv.paidAmount || 0)).toLocaleString()}</TableCell>
+                                <TableCell align="right" sx={cellSx}>{currencyPrefix()}{salePaidAmount(inv).toLocaleString()}</TableCell>
+                                <TableCell align="right" sx={cellSx}>{currencyPrefix()}{saleDueAmount(inv).toLocaleString()}</TableCell>
                                 <TableCell align="center" sx={cellSx}>
                                   {(() => {
-                                    const remaining = Math.max(0, Number(inv.netAmount || inv.totalAmount || 0) - Number(inv.paidAmount || 0));
+                                    const remaining = saleDueAmount(inv);
                                     return remaining > 0 ? (
                                       <Button
                                         size="small"
@@ -2322,9 +2351,9 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                     >
                       <Typography variant="body2" color="textSecondary">
                         Total Invoices: <strong>{invoices.length}</strong> | Total Amount:{' '}
-                        <strong>Rs. {totalRevenue.toLocaleString()}</strong> | Remaining Invoices Amount:{' '}
+                        <strong>{currencyPrefix()}{totalRevenue.toLocaleString()}</strong> | Remaining Invoices Amount:{' '}
                         <strong style={{ color: '#d32f2f' }}>
-                          Rs. {invoices.reduce((sum, inv) => sum + Math.max(0, Number(inv.netAmount || inv.totalAmount || 0) - Number(inv.paidAmount || 0)), 0).toLocaleString()}
+                          {currencyPrefix()}{invoices.reduce((sum, inv) => sum + saleDueAmount(inv), 0).toLocaleString()}
                         </strong>
                       </Typography>
                     </Box>
@@ -2340,7 +2369,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                           <Paper elevation={1} sx={{ p: 2, borderRadius: 2, textAlign: 'center', bgcolor: darkMode ? '#1a237e' : '#e8eaf6' }}>
                             <Typography variant="caption" color="textSecondary" sx={{ fontWeight: 500 }}>Total Invoiced</Typography>
                             <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5 }}>
-                              Rs. {(invoices.reduce((sum, inv) => sum + Number(inv.netAmount || inv.totalAmount || 0), 0)).toLocaleString()}
+                              {currencyPrefix()}{(invoices.reduce((sum, inv) => sum + saleNetAmount(inv), 0)).toLocaleString()}
                             </Typography>
                           </Paper>
                         </Grid>
@@ -2348,7 +2377,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                           <Paper elevation={1} sx={{ p: 2, borderRadius: 2, textAlign: 'center', bgcolor: darkMode ? '#1b5e20' : '#e8f5e9' }}>
                             <Typography variant="caption" color="textSecondary" sx={{ fontWeight: 500 }}>Total Collected</Typography>
                             <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, color: 'success.main' }}>
-                              Rs. {(invoices.reduce((sum, inv) => sum + Number(inv.paidAmount || 0), 0)).toLocaleString()}
+                              {currencyPrefix()}{(invoices.reduce((sum, inv) => sum + salePaidAmount(inv), 0)).toLocaleString()}
                             </Typography>
                           </Paper>
                         </Grid>
@@ -2356,7 +2385,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                           <Paper elevation={1} sx={{ p: 2, borderRadius: 2, textAlign: 'center', bgcolor: darkMode ? '#b71c1c' : '#ffebee' }}>
                             <Typography variant="caption" color="textSecondary" sx={{ fontWeight: 500 }}>Outstanding</Typography>
                             <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, color: 'error.main' }}>
-                              Rs. {Math.max(0, invoices.reduce((sum, inv) => sum + Number(inv.netAmount || inv.totalAmount || 0), 0) - invoices.reduce((sum, inv) => sum + Number(inv.paidAmount || 0), 0)).toLocaleString()}
+                              {currencyPrefix()}{roundMoney(invoices.reduce((sum, inv) => sum + saleDueAmount(inv), 0)).toLocaleString()}
                             </Typography>
                           </Paper>
                         </Grid>
@@ -2378,7 +2407,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                             </TableRow>
                           </TableHead>
                           <TableBody>
-                            {customerPayments
+                            {[...customerPayments]
                               .sort((a, b) => new Date(b.date) - new Date(a.date))
                               .slice(0, 10)
                               .map((pay, idx) => (
@@ -2386,13 +2415,13 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                                   <TableCell>{new Date(pay.date).toLocaleDateString()}</TableCell>
                                   <TableCell sx={{ fontWeight: 600 }}>{pay.invoiceNumber || '-'}</TableCell>
                                   <TableCell align="right" sx={{ fontWeight: 700, color: 'success.main' }}>
-                                    Rs. {pay.amount.toLocaleString()}
+                                    {currencyPrefix()}{toNumber(pay.amount).toLocaleString()}
                                   </TableCell>
                                   <TableCell sx={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                     {pay.notes || '-'}
                                   </TableCell>
                                   <TableCell align="center">
-                                    <Chip label={pay.paymentMethod.toUpperCase()} size="small" variant="outlined" color="primary" />
+                                    <Chip label={String(pay.paymentMethod || 'Cash').toUpperCase()} size="small" variant="outlined" color="primary" />
                                   </TableCell>
                                 </TableRow>
                               ))}
@@ -2451,7 +2480,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                                 const shortInv = inv.invoiceNumber || (inv._id ? inv._id.toString().slice(-6) : '-');
                                 const refundDetails = (inv.refunds || []).map(ref => {
                                   const items = (ref.items || []).map(i => i.productName || i.SKU || 'Item').join(', ');
-                                  return `${ref.createdAt ? new Date(ref.createdAt).toLocaleDateString() : '-'}: ${items} (${ref.totalRefundQty || 0} pcs) - Rs. ${ref.totalRefundAmount || 0}`;
+                                  return `${ref.createdAt ? new Date(ref.createdAt).toLocaleDateString() : '-'}: ${items} (${ref.totalRefundQty || 0} pcs) - ${currencyPrefix()}${toNumber(ref.totalRefundAmount).toLocaleString()}`;
                                 }).join('<br/>');
                                 return `
                                 <tr>
@@ -2460,7 +2489,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                                   <td style="padding:10px;border-bottom:1px solid #ddd;">${new Date(inv.date || inv.createdAt).toLocaleDateString()}</td>
                                   <td style="padding:10px;border-bottom:1px solid #ddd;">${(inv.items || []).map(i => i.productName).join(', ')}</td>
                                   <td style="padding:10px;border-bottom:1px solid #ddd;">${refundDetails}</td>
-                                  <td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">Rs. ${(inv.refunds || []).reduce((sum, r) => sum + (r.totalRefundAmount || 0), 0).toLocaleString()}</td>
+                                  <td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">${currencyPrefix()}${(inv.refunds || []).reduce((sum, r) => sum + toNumber(r.totalRefundAmount), 0).toLocaleString()}</td>
                                 </tr>
                               `;
                               }).join('');
@@ -2518,7 +2547,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                                       ${refundRowsHTML}
                                       <tr class="total-row">
                                         <td colspan="5" style="text-align:right;padding:12px;">TOTAL REFUNDED</td>
-                                        <td style="text-align:right;padding:12px;">Rs. ${refundInvoices.reduce((sum, inv) => sum + (inv.refunds || []).reduce((s, r) => s + (r.totalRefundAmount || 0), 0), 0).toLocaleString()}</td>
+                                        <td style="text-align:right;padding:12px;">${currencyPrefix()}${refundInvoices.reduce((sum, inv) => sum + (inv.refunds || []).reduce((s, r) => s + toNumber(r.totalRefundAmount), 0), 0).toLocaleString()}</td>
                                       </tr>
                                     </tbody>
                                   </table>
@@ -2680,7 +2709,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                                         </Box>
                                       ))}
                                     </TableCell>
-                                    <TableCell align="right" sx={{ color: darkMode ? '#fff' : '#333', fontWeight: 500, fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>Rs. {totalRefundAmount.toLocaleString()}</TableCell>
+                                    <TableCell align="right" sx={{ color: darkMode ? '#fff' : '#333', fontWeight: 500, fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>{currencyPrefix()}{totalRefundAmount.toLocaleString()}</TableCell>
                                     <TableCell align="center" sx={{ padding: { xs: '8px 6px', sm: '12px 16px' } }}>
                                       <Button size="small" variant="outlined" onClick={() => {
                                         const html = generateRefundInvoicePrintHTML(inv);
@@ -2722,7 +2751,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                         >
                           <Typography variant="body2" color="textSecondary">
                             Total Refund Invoices: <strong>{refundInvoices.length}</strong> | Total Refunded:{' '}
-                            <strong>Rs. {refundInvoices.reduce((sum, inv) => sum + (inv.refunds || []).reduce((s, r) => s + (Number(r.totalRefundAmount) || 0), 0), 0).toLocaleString()}</strong>
+                            <strong>{currencyPrefix()}{refundInvoices.reduce((sum, inv) => sum + (inv.refunds || []).reduce((s, r) => s + (Number(r.totalRefundAmount) || 0), 0), 0).toLocaleString()}</strong>
                           </Typography>
                         </Box>
                       </Box>
@@ -2783,7 +2812,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                                               <Box sx={{ width: 6, height: 6, backgroundColor: '#d32f2f', borderRadius: '50%' }} />
                                             </Box>
                                             <Typography variant="caption" sx={{ flex: 1, fontSize: '11px' }}>{month}</Typography>
-                                            <Typography variant="caption" sx={{ fontWeight: 600, fontSize: '11px' }}>Rs. {total.toLocaleString()}</Typography>
+                                            <Typography variant="caption" sx={{ fontWeight: 600, fontSize: '11px' }}>{currencyPrefix()}{total.toLocaleString()}</Typography>
                                           </Box>
                                         );
                                       })}
@@ -2848,7 +2877,7 @@ const SellerClientDetail = ({ sellerId: propSellerId }) => {
                                               <Box sx={{ width: 6, height: 6, backgroundColor: '#d32f2f', borderRadius: '50%' }} />
                                             </Box>
                                             <Typography variant="caption" sx={{ flex: 1, fontSize: '11px' }}>{year}</Typography>
-                                            <Typography variant="caption" sx={{ fontWeight: 600, fontSize: '11px' }}>Rs. {total.toLocaleString()}</Typography>
+                                            <Typography variant="caption" sx={{ fontWeight: 600, fontSize: '11px' }}>{currencyPrefix()}{total.toLocaleString()}</Typography>
                                           </Box>
                                         );
                                       })}

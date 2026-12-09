@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
-import { Alert, Button, Container, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Button, Container, Paper, Stack, TextField, Toolbar, Typography } from '@mui/material';
 import { Link, useSearchParams } from 'react-router-dom';
 import API from '../api/api';
+import Header from '../components/Header';
+import { useDarkMode } from '../context/DarkModeContext';
 
 const PasswordReset = () => {
+  const { darkMode, setDarkMode } = useDarkMode();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token') || '';
   const initialEmail = searchParams.get('email') || '';
@@ -35,6 +38,9 @@ const PasswordReset = () => {
   };
 
   return (
+    <>
+    <Header darkMode={darkMode} setDarkMode={setDarkMode} user={null} handleLogout={() => {}} />
+    <Toolbar />
     <Container maxWidth="sm" sx={{ py: 6 }}>
       <Paper component="form" onSubmit={handleSubmit} sx={{ p: { xs: 3, sm: 5 } }}>
         <Stack spacing={2.5}>
@@ -48,6 +54,7 @@ const PasswordReset = () => {
         </Stack>
       </Paper>
     </Container>
+    </>
   );
 };
 

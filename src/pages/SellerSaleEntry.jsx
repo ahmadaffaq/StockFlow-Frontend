@@ -26,6 +26,8 @@ import ShieldIcon from '@mui/icons-material/Shield';
 import Inventory2Icon from '@mui/icons-material/Inventory2';
 import PersonIcon from '@mui/icons-material/Person';
 import SaveIcon from '@mui/icons-material/Save';
+import { getBusinessDetails, currencyPrefix } from '../utils/businessProfile';
+import { toNumber, roundMoney, moneyEquals, toQuantity } from '../utils/money';
 import { generateInvoiceHTML, generateWarrantySlipHTML } from '../utils/invoiceUtils';
 import { getNotificationTenantId, notificationSalesChannel, notificationStorageKey } from '../utils/tenantNotifications';
 
@@ -297,7 +299,11 @@ const SellerSaleEntry = () => {
         const piecesPerCarton = prod ? (Number(prod.piecesPerCarton) || 0) : 0;
         const derivedTotal = prod ? ((Number(prod.cartonQuantity) || 0) * piecesPerCarton) + (Number(prod.losePieces) || 0) : 0;
         const availablePieces = prod ? (Number(prod.totalPieces) || derivedTotal) : 0;
-        const safeQty = Math.max(0, Math.min(Number(value) || 0, availablePieces));
+        // Stock already used by other lines of the same product in this cart
+        const usedElsewhere = newItems.reduce((sum, it, i) => (
+          i !== idx && prod && it.productId === prod._id ? sum + toQuantity(it.quantity) : sum
+        ), 0);
+        const safeQty = Math.min(toQuantity(value), Math.max(0, availablePieces - usedElsewhere));
         newItems[idx][name] = safeQty;
       } else if (name === 'perPiecePrice') {
         newItems[idx][name] = Math.max(0, Number(value) || 0);
@@ -307,7 +313,7 @@ const SellerSaleEntry = () => {
       const price = Number(newItems[idx].perPiecePrice) || 0;
       const qty = Number(newItems[idx].quantity) || 0;
       const disc = Number(newItems[idx].discount) || 0;
-      newItems[idx].subtotal = price * qty - disc;
+      newItems[idx].subtotal = roundMoney(price * qty - disc);
     }
     setItems(newItems);
   };
@@ -321,22 +327,22 @@ const SellerSaleEntry = () => {
     setItems(items.filter((_, i) => i !== idx));
   };
 
-  const totalAmount = items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) || 0), 0);
-  const discountTotal = items.reduce((sum, i) => sum + (Number(i.discount) || 0), 0);
-  const netAmount = Math.max(0, totalAmount - discountTotal - Number(discountAmount || 0));
+  const totalAmount = roundMoney(items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) || 0), 0));
+  const discountTotal = roundMoney(items.reduce((sum, i) => sum + (Number(i.discount) || 0), 0));
+  const netAmount = Math.max(0, roundMoney(totalAmount - discountTotal - Math.max(0, toNumber(discountAmount))));
   const totalQuantity = items.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0);
 
   // Compute receivedAmount from paymentParts
   useEffect(() => {
     if (paymentStatus === 'Partial Paid') {
-      const total = paymentParts.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const total = roundMoney(paymentParts.reduce((sum, p) => sum + (Number(p.amount) || 0), 0));
       setReceivedAmount(total);
     }
   }, [paymentParts, paymentStatus]);
 
   useEffect(() => {
     const effectivePaid = paymentStatus === 'Partial Paid' ? (Number(receivedAmount) || 0) : (Number(paidAmount) || 0);
-    setChangeAmount(Math.max(0, effectivePaid - netAmount));
+    setChangeAmount(Math.max(0, roundMoney(effectivePaid - netAmount)));
   }, [paidAmount, receivedAmount, paymentStatus, netAmount]);
 
   // Automatically update paymentStatus based on amounts entered
@@ -420,32 +426,36 @@ const SellerSaleEntry = () => {
       setError('Sale total must be greater than zero.');
       return null;
     }
-    const amountReceived = paymentStatus === 'Partial Paid'
-      ? paymentParts.reduce((sum, part) => sum + (Number(part.amount) || 0), 0)
-      : paymentStatus === 'Paid' ? Number(paidAmount) || 0 : 0;
-    if (amountReceived + 0.01 < netAmount && (!customerName.trim() || !customerContact.trim())) {
+    if (paymentParts.some(part => toNumber(part.amount) < 0)) {
+      setError('Payment amounts cannot be negative.');
+      return null;
+    }
+    const amountReceived = roundMoney(paymentStatus === 'Partial Paid'
+      ? paymentParts.reduce((sum, part) => sum + toNumber(part.amount), 0)
+      : paymentStatus === 'Paid' ? toNumber(paidAmount) : 0);
+    const coversNet = amountReceived > netAmount || moneyEquals(amountReceived, netAmount);
+    if (!coversNet && (!customerName.trim() || !customerContact.trim())) {
       setError('Enter the customer name and contact number before saving an unpaid, credit, or partial-paid sale.');
       return null;
     }
-    if (paymentStatus === 'Paid' && Math.abs(amountReceived - netAmount) > 0.01) {
-      setError('For a Paid sale, the received amount must equal the net sale total.');
+    if (paymentStatus === 'Paid' && !coversNet) {
+      setError('For a Paid sale, the received amount must cover the net sale total.');
       return null;
     }
-    if (paymentStatus === 'Partial Paid' && (amountReceived <= 0 || amountReceived >= netAmount)) {
+    if (paymentStatus === 'Partial Paid' && (amountReceived <= 0 || coversNet)) {
       setError('Partial payment must be greater than zero and less than the net sale total.');
       return null;
     }
-    
-    // Validate Cash Amount if payment method is Cash
-    if (paymentMethod === 'Cash') {
-      const cashValStr = String(paidAmount).trim();
-      if (cashValStr !== '' && Number(cashValStr) !== 0) {
-        if (Number(cashValStr) !== Number(netAmount)) {
-          const errMsg = `Cash Amount (Rs. ${Number(cashValStr).toLocaleString()}) must match the Net Amount (Rs. ${netAmount.toLocaleString()}) exactly, or be left empty.`;
-          alert(errMsg);
-          setError(errMsg);
-          return null;
-        }
+
+    // Validate Cash Amount if payment method is Cash: empty, or at least the net amount
+    // (any excess is returned as change).
+    if (paymentMethod === 'Cash' && paymentStatus !== 'Partial Paid') {
+      const cashVal = roundMoney(paidAmount);
+      if (cashVal !== 0 && cashVal < netAmount && !moneyEquals(cashVal, netAmount)) {
+        const errMsg = `Cash Amount (${currencyPrefix()}${cashVal.toLocaleString()}) must be at least the Net Amount (${currencyPrefix()}${netAmount.toLocaleString()}), or be left empty.`;
+        alert(errMsg);
+        setError(errMsg);
+        return null;
       }
     }
 
@@ -462,12 +472,11 @@ const SellerSaleEntry = () => {
         }
       }
       const currentUser = storeUser;
-      const effectivePaid = paymentStatus === 'Partial Paid'
-        ? amountReceived
-        : paymentStatus === 'Paid'
-          ? (Number(paidAmount) || 0)
-          : 0;
-      const adminEmail = 'adilelectric17@gmail.com';
+      // Money applied to the sale never exceeds the net; any excess tendered is change.
+      const amountTendered = paymentStatus === 'Partial Paid' || paymentStatus === 'Paid' ? amountReceived : 0;
+      const effectivePaid = Math.min(amountTendered, netAmount);
+      const saleChangeAmount = Math.max(0, roundMoney(amountTendered - netAmount));
+      const adminEmail = getBusinessDetails().email; // tenant's own business email from Business Profile
       const res = await API.post('/sales', {
         items,
         sellerId: currentUser?._id || currentUser?.id,
@@ -478,15 +487,15 @@ const SellerSaleEntry = () => {
         customerEmail: customerEmail || '',
         emailFallbackToAdmin: !customerEmail,
         adminEmail: !customerEmail ? adminEmail : '',
-        discountAmount: Number(discountAmount) || 0,
+        discountAmount: invoiceDiscount,
         paidAmount: effectivePaid,
         dueDate: dueDate || '',
         paymentMethod,
         paymentStatus,
         paymentProofUrl: proofUrl,
-        cashAmount: paymentMethod === 'Cash' ? effectivePaid : 0,
-        changeAmount: Number(changeAmount) || 0,
-        paymentParts: paymentStatus === 'Partial Paid' ? paymentParts.filter(p => Number(p.amount) > 0).map(p => ({ amount: Number(p.amount), date: p.date })) : []
+        cashAmount: paymentMethod === 'Cash' ? amountTendered : 0,
+        changeAmount: saleChangeAmount,
+        paymentParts: paymentStatus === 'Partial Paid' ? paymentParts.filter(p => Number(p.amount) > 0).map(p => ({ amount: roundMoney(p.amount), date: p.date })) : []
       }, {  });
       const saved = res.data;
       setSuccess('Sale recorded!');
@@ -504,7 +513,7 @@ const SellerSaleEntry = () => {
 
       // 2. Notify other tabs and in-page listeners
       try {
-        const notif = { id: saved._id, sellerName: payload.username, cashierName: cashierName || payload.username, invoiceNumber: saved._id?.substr(-6), createdAt: saved.createdAt || Date.now(), ts: Date.now(), type: 'created', totalItems: Number(totalQuantity) || 0 };
+        const notif = { id: saved._id, sellerName: storeUser?.username || '', cashierName: cashierName || storeUser?.username || '', invoiceNumber: saved._id?.substr(-6), createdAt: saved.createdAt || Date.now(), ts: Date.now(), type: 'created', totalItems: Number(totalQuantity) || 0 };
         try { notifySale(notif); } catch (e) { /* continue */ }
       } catch (e) { }
 
@@ -609,6 +618,12 @@ const SellerSaleEntry = () => {
   };
 
 
+  // Pieces of a product already deducted from stock by the sale being edited. Editing can
+  // reuse those pieces, so they are added back to current stock when capping quantities.
+  const editOriginalQtyFor = (productId) => (editSale?.items || []).reduce((sum, it) => (
+    productId && String(it.productId || it._id || '') === String(productId) ? sum + toQuantity(it.quantity) : sum
+  ), 0);
+
   const handleEditItemChange = (idx, name, value) => {
     const newItems = [...editForm.items];
     if (name === 'brand') {
@@ -682,8 +697,13 @@ const SellerSaleEntry = () => {
         const prod = products.find(p => p._id === newItems[idx].productId);
         const piecesPerCarton = prod ? (Number(prod.piecesPerCarton) || 0) : 0;
         const derivedTotal = prod ? ((Number(prod.cartonQuantity) || 0) * piecesPerCarton) + (Number(prod.losePieces) || 0) : 0;
-        const availablePieces = prod ? (Number(prod.totalPieces) || derivedTotal) : 0;
-        const safeQty = Math.max(0, Math.min(Number(value) || 0, availablePieces));
+        const stockPieces = prod ? (Number(prod.totalPieces) || derivedTotal) : 0;
+        const productId = newItems[idx].productId;
+        const usedElsewhere = newItems.reduce((sum, it, i) => (
+          i !== idx && productId && String(it.productId) === String(productId) ? sum + toQuantity(it.quantity) : sum
+        ), 0);
+        const availablePieces = Math.max(0, stockPieces + editOriginalQtyFor(productId) - usedElsewhere);
+        const safeQty = Math.min(toQuantity(value), availablePieces);
         newItems[idx][name] = safeQty;
       } else if (name === 'perPiecePrice') {
         newItems[idx][name] = Math.max(0, Number(value) || 0);
@@ -693,7 +713,7 @@ const SellerSaleEntry = () => {
       const price = Number(newItems[idx].perPiecePrice) || 0;
       const qty = Number(newItems[idx].quantity) || 0;
       const disc = Number(newItems[idx].discount) || 0;
-      newItems[idx].subtotal = price * qty - disc;
+      newItems[idx].subtotal = roundMoney(price * qty - disc);
     }
     setEditForm({ ...editForm, items: newItems });
   };
@@ -721,8 +741,8 @@ const SellerSaleEntry = () => {
       } else if (editForm.paymentMethod === 'Cash') {
         proofUrl = ''; // Clear proof URL if changing to Cash
       }
-      const globalDiscount = Number(editForm.discountAmount || 0);
-      const editNetAmount = editForm.items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) - (Number(i.discount) || 0)), 0) - globalDiscount;
+      const globalDiscount = toNumber(editForm.discountAmount);
+      const editNetAmount = roundMoney(editForm.items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) - (Number(i.discount) || 0)), 0) - globalDiscount);
 
       if (!editForm.items.length || editForm.items.some(item => !item.productId || Number(item.quantity) <= 0 || Number(item.perPiecePrice) <= 0)) {
         setError('Every edited item needs a selected product, quantity, and selling price greater than zero.');
@@ -738,23 +758,30 @@ const SellerSaleEntry = () => {
         return;
       }
       
-      const partialTotal = (editForm.paymentParts || []).reduce((sum, part) => sum + (Number(part.amount) || 0), 0);
-      const effectivePaid = editForm.paymentStatus === 'Partial Paid'
+      if ((editForm.paymentParts || []).some(part => toNumber(part.amount) < 0) || toNumber(editForm.paidAmount) < 0) {
+        setError('Payment amounts cannot be negative.');
+        return null;
+      }
+      const partialTotal = roundMoney((editForm.paymentParts || []).reduce((sum, part) => sum + toNumber(part.amount), 0));
+      const amountTendered = editForm.paymentStatus === 'Partial Paid'
         ? partialTotal
-        : ['Paid'].includes(editForm.paymentStatus) ? (Number(editForm.paidAmount) || 0) : 0;
+        : ['Paid'].includes(editForm.paymentStatus) ? roundMoney(editForm.paidAmount) : 0;
+      const coversNet = amountTendered > editNetAmount || moneyEquals(amountTendered, editNetAmount);
       let effectiveStatus = editForm.paymentStatus;
       if (effectiveStatus === 'Partial Paid') {
-        if (effectivePaid <= 0) { setError('Enter at least one payment amount for a partial-paid sale.'); return null; }
-        if (effectivePaid >= editNetAmount) effectiveStatus = 'Paid';
+        if (amountTendered <= 0) { setError('Enter at least one payment amount for a partial-paid sale.'); return null; }
+        if (coversNet) effectiveStatus = 'Paid';
       }
-      if (effectiveStatus === 'Paid' && effectivePaid + 0.01 < editNetAmount) {
+      if (effectiveStatus === 'Paid' && !coversNet) {
         setError('For a Paid sale, the total received must cover the net sale amount. Use Partial Paid if a balance remains.');
         return null;
       }
+      // Money applied to the sale never exceeds the net; any excess tendered is change.
+      const effectivePaid = Math.min(amountTendered, editNetAmount);
       const effectivePaymentParts = effectiveStatus === 'Unpaid' || effectiveStatus === 'Credit'
         ? []
         : (editForm.paymentParts || []).filter(part => Number(part.amount) > 0);
-      const editChangeAmount = Math.max(0, effectivePaid - editNetAmount);
+      const editChangeAmount = Math.max(0, roundMoney(amountTendered - editNetAmount));
       // Stock adjustments for edited items are handled on the server when updating the sale.
 
       const updateResponse = await API.put(`/sales/${editSale._id}`, {
@@ -764,7 +791,7 @@ const SellerSaleEntry = () => {
         paymentParts: effectivePaymentParts,
         discountAmount: globalDiscount,
         netAmount: editNetAmount,
-        cashAmount: editForm.paymentMethod === 'Cash' ? effectivePaid : 0,
+        cashAmount: editForm.paymentMethod === 'Cash' ? amountTendered : 0,
         changeAmount: editChangeAmount,
         paymentProofUrl: proofUrl,
         totalQuantity: editForm.items.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0),
@@ -867,7 +894,7 @@ const SellerSaleEntry = () => {
     try {
       // Check if customer email exists, if not use admin email
       const customerEmail = sale.customerEmail || sale.customer?.email || '';
-      const adminEmail = 'adilelectric17@gmail.com';
+      const adminEmail = getBusinessDetails().email; // tenant's own business email from Business Profile
 
       // Send admin email as fallback if customer email is empty
       const emailPayload = customerEmail ? {} : {
@@ -885,7 +912,7 @@ const SellerSaleEntry = () => {
 
       // Show appropriate success message based on who received the email
       const emailRecipient = customerEmail ? 'customer' : 'admin';
-      setSuccess(`Email resent successfully to ${emailRecipient} (Paid: Rs. ${paid.toLocaleString()}, Change: Rs. ${change.toLocaleString()})${!customerEmail ? ' - Admin email used as fallback' : ''}`);
+      setSuccess(`Email resent successfully to ${emailRecipient} (Paid: ${currencyPrefix()}${paid.toLocaleString()}, Change: ${currencyPrefix()}${change.toLocaleString()})${!customerEmail ? ' - Admin email used as fallback' : ''}`);
       // refresh recent sales
       const res = await API.get('/sales?limit=10', {  });
       setRecentSales(Array.isArray(res.data) ? res.data.slice(0, 10) : []);
@@ -914,7 +941,7 @@ const SellerSaleEntry = () => {
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
             <Box sx={{ textAlign: 'right', p: 2, bgcolor: 'primary.main', borderRadius: 2, color: 'white', background: darkMode ? 'linear-gradient(135deg, #1565c0 0%, #1976d2 100%)' : 'linear-gradient(135deg, #1976d2 0%, #42a5f5 100%)' }}>
               <Typography variant="overline" sx={{ display: 'block', opacity: 0.9, letterSpacing: 1 }}>Total Amount</Typography>
-              <Typography variant="h4" sx={{ fontWeight: 800, fontFeatureSettings: '"tnum"' }}>Rs. {netAmount.toLocaleString()}</Typography>
+              <Typography variant="h4" sx={{ fontWeight: 800, fontFeatureSettings: '"tnum"' }}>{currencyPrefix()}{netAmount.toLocaleString()}</Typography>
             </Box>
           </Box>
         </Box>
@@ -1005,7 +1032,7 @@ const SellerSaleEntry = () => {
                           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                             {itemSubtotal > 0 && (
                               <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'success.main', fontFeatureSettings: '"tnum"' }}>
-                                Rs. {itemSubtotal.toLocaleString()}
+                                {currencyPrefix()}{itemSubtotal.toLocaleString()}
                               </Typography>
                             )}
                             <IconButton size="small" color="error" onClick={() => removeItem(idx)} disabled={items.length === 1} sx={{ ml: 0.5 }}>
@@ -1100,7 +1127,7 @@ const SellerSaleEntry = () => {
                                   required
                                   error={isBelow}
                                   helperText={
-                                    isBelow ? `Below suggested selling price Rs. ${suggested}` : ''
+                                    isBelow ? `Below suggested selling price ${currencyPrefix()}${suggested}` : ''
                                   }
                                   InputProps={{
                                     inputProps: {
@@ -1110,7 +1137,7 @@ const SellerSaleEntry = () => {
                                     endAdornment: isBelow ? (
                                       <InputAdornment position="end">
                                         <Tooltip
-                                          title={`Below suggested selling price Rs. ${suggested}`}
+                                          title={`Below suggested selling price ${currencyPrefix()}${suggested}`}
                                           arrow
                                         >
                                           <WarningAmberIcon color="error" />
@@ -1166,7 +1193,7 @@ const SellerSaleEntry = () => {
                             <Grid item xs={12} >
                               <Box sx={{ p: 1, mt: 0.5, bgcolor: darkMode ? '#1a3a52' : '#e3f2fd', borderRadius: 1, borderLeft: `3px solid ${stockColor}` }}>
                                 <Typography variant="body2" sx={{ fontWeight: 500, color: 'text.primary', display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                                  <Inventory2Icon sx={{ fontSize: 14 }} /> Stock: {totalPcs} pcs (Cart: {ppc > 0 ? Math.floor(totalPcs / ppc) : 0}, Lose: {ppc > 0 ? (totalPcs % ppc) : totalPcs})
+                                  <Inventory2Icon sx={{ fontSize: 14 }} /> Stock: {totalPcs} pcs (Cartons: {ppc > 0 ? Math.floor(totalPcs / ppc) : 0}, Loose: {ppc > 0 ? (totalPcs % ppc) : totalPcs})
                                   {qty > 0 && ` → After Sale: ${remaining} pcs`}
                                 </Typography>
                                 {warrantyMonths > 0 && warrantyExpiry && (
@@ -1210,16 +1237,16 @@ const SellerSaleEntry = () => {
                     </Box>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <Typography variant="body2" color="text.secondary">Subtotal</Typography>
-                      <Typography variant="body1" sx={{ fontWeight: 600, fontFeatureSettings: '"tnum"' }}>Rs. {totalAmount.toLocaleString()}</Typography>
+                      <Typography variant="body1" sx={{ fontWeight: 600, fontFeatureSettings: '"tnum"' }}>{currencyPrefix()}{totalAmount.toLocaleString()}</Typography>
                     </Box>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <Typography variant="body2" color="text.secondary">Total Discount</Typography>
-                      <Typography variant="body1" sx={{ fontWeight: 600, color: 'warning.main', fontFeatureSettings: '"tnum"' }}>Rs. {(discountTotal + Number(discountAmount || 0)).toLocaleString()}</Typography>
+                      <Typography variant="body1" sx={{ fontWeight: 600, color: 'warning.main', fontFeatureSettings: '"tnum"' }}>{currencyPrefix()}{(discountTotal + Number(discountAmount || 0)).toLocaleString()}</Typography>
                     </Box>
                     <Divider />
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', p: 1.5, bgcolor: darkMode ? '#1b5e20' : '#e8f5e9', borderRadius: 2 }}>
                       <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>Net Amount</Typography>
-                      <Typography variant="h5" sx={{ fontWeight: 800, color: 'success.main', fontFeatureSettings: '"tnum"' }}>Rs. {netAmount.toLocaleString()}</Typography>
+                      <Typography variant="h5" sx={{ fontWeight: 800, color: 'success.main', fontFeatureSettings: '"tnum"' }}>{currencyPrefix()}{netAmount.toLocaleString()}</Typography>
                     </Box>
                   </Stack>
                 </Paper>
@@ -1348,7 +1375,7 @@ const SellerSaleEntry = () => {
                                 value={part.amount || ''}
                                 onChange={(e) => {
                                   const copy = [...paymentParts];
-                                  copy[idx] = { ...copy[idx], amount: e.target.value };
+                                  copy[idx] = { ...copy[idx], amount: Number(e.target.value) < 0 ? '' : e.target.value };
                                   setPaymentParts(copy);
                                 }}
                                 fullWidth
@@ -1415,7 +1442,7 @@ const SellerSaleEntry = () => {
                         <Grid item xs={6}>
                           <TextField
                             label="Total Received"
-                            value={`Rs. ${(paymentParts.reduce((s, p) => s + (Number(p.amount) || 0), 0)).toLocaleString()}`}
+                            value={`${currencyPrefix()}${(paymentParts.reduce((s, p) => s + (Number(p.amount) || 0), 0)).toLocaleString()}`}
                             InputProps={{ readOnly: true }}
                             fullWidth
                             size="small"
@@ -1424,7 +1451,7 @@ const SellerSaleEntry = () => {
                         <Grid item xs={6}>
                           <TextField
                             label="Remaining Payment"
-                            value={`Rs. ${(Math.max(0, netAmount - paymentParts.reduce((s, p) => s + (Number(p.amount) || 0), 0))).toLocaleString()}`}
+                            value={`${currencyPrefix()}${(Math.max(0, roundMoney(netAmount - paymentParts.reduce((s, p) => s + (Number(p.amount) || 0), 0)))).toLocaleString()}`}
                             InputProps={{ readOnly: true }}
                             fullWidth
                             size="small"
@@ -1449,7 +1476,7 @@ const SellerSaleEntry = () => {
                           const paid = Number(paidAmount || 0);
                           const total = Number(netAmount || 0);
                           const showInsufficient = paymentMethod === 'Cash' && paid > 0 && paid < total;
-                          const helper = showInsufficient ? `Remaining: Rs ${(total - paid).toFixed(2)}` : '';
+                          const helper = showInsufficient ? `Remaining: ${currencyPrefix()}${(total - paid).toFixed(2)}` : '';
                           return (
                             <TextField
                               label={paymentMethod === 'Cash' ? 'Cash Amount' : 'Paid Amount'}
@@ -1486,7 +1513,7 @@ const SellerSaleEntry = () => {
                         label="Discount Amount"
                         type="number"
                         value={discountAmount || ''}
-                        onChange={(e) => setDiscountAmount(e.target.value)}
+                        onChange={(e) => setDiscountAmount(Number(e.target.value) < 0 ? '' : e.target.value)}
                         fullWidth
                         size="small"
                         InputProps={{
@@ -1511,7 +1538,7 @@ const SellerSaleEntry = () => {
                       <TextField
                         label="Change"
                         value={changeAmount.toLocaleString()}
-                        InputProps={{ readOnly: true, startAdornment: <InputAdornment position="start">Rs.</InputAdornment> }}
+                        InputProps={{ readOnly: true, startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment> }}
                         fullWidth
                         size="small"
                         sx={{
@@ -1663,7 +1690,7 @@ const SellerSaleEntry = () => {
                           {new Date(s.createdAt).toLocaleString()}
                         </Typography>
                         <Typography variant="subtitle1" sx={{ fontWeight: 600, color: 'success.main' }}>
-                          Rs. {s.netAmount?.toLocaleString()}
+                          {currencyPrefix()}{s.netAmount?.toLocaleString()}
                         </Typography>
                         {Array.isArray(s.warrantyClaims) && s.warrantyClaims.length > 0 && (() => {
                           const perProduct = new Map();
@@ -1971,7 +1998,7 @@ const SellerSaleEntry = () => {
                                   value={part.amount || ''}
                                   onChange={(e) => {
                                     const copy = [...(editForm.paymentParts || [])];
-                                    copy[idx] = { ...copy[idx], amount: e.target.value };
+                                    copy[idx] = { ...copy[idx], amount: Number(e.target.value) < 0 ? '' : e.target.value };
                                     setEditForm(prev => ({ ...prev, paymentParts: copy, paidAmount: copy.reduce((s, p) => s + (Number(p.amount) || 0), 0) }));
                                   }}
                                   InputProps={{
@@ -2044,7 +2071,7 @@ const SellerSaleEntry = () => {
                             <TextField
                               fullWidth
                               label="Total Received"
-                              value={`Rs. ${(editForm.paymentParts || []).reduce((s, p) => s + (Number(p.amount) || 0), 0).toLocaleString()}`}
+                              value={`${currencyPrefix()}${(editForm.paymentParts || []).reduce((s, p) => s + (Number(p.amount) || 0), 0).toLocaleString()}`}
                               InputProps={{ readOnly: true }}
                             />
                           </Grid>
@@ -2055,7 +2082,7 @@ const SellerSaleEntry = () => {
                               value={(() => {
                                 const editNetAmount = editForm.items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) - (Number(i.discount) || 0)), 0) - Number(editForm.discountAmount || 0);
                                 const totalPaid = (editForm.paymentParts || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
-                                return `Rs. ${Math.max(0, editNetAmount - totalPaid).toLocaleString()}`;
+                                return `${currencyPrefix()}${Math.max(0, roundMoney(editNetAmount - totalPaid)).toLocaleString()}`;
                               })()}
                               InputProps={{ readOnly: true }}
                             />
@@ -2067,7 +2094,7 @@ const SellerSaleEntry = () => {
                               type="number"
                               value={editForm.discountAmount || ''}
                               onChange={(e) =>
-                                setEditForm({ ...editForm, discountAmount: e.target.value })
+                                setEditForm({ ...editForm, discountAmount: Number(e.target.value) < 0 ? '' : e.target.value })
                               }
                               InputProps={{
                                 inputProps: {
@@ -2106,7 +2133,7 @@ const SellerSaleEntry = () => {
                               type="number"
                               value={editForm.discountAmount || ''}
                               onChange={(e) =>
-                                setEditForm({ ...editForm, discountAmount: e.target.value })
+                                setEditForm({ ...editForm, discountAmount: Number(e.target.value) < 0 ? '' : e.target.value })
                               }
                               InputProps={{
                                 inputProps: {
@@ -2128,7 +2155,7 @@ const SellerSaleEntry = () => {
                           <Grid item xs={12} sm={6} md={3}>
                             {(() => {
                               const editNetAmount = editForm.items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) - (Number(i.discount) || 0)), 0) - Number(editForm.discountAmount || 0);
-                              const editChangeAmount = Math.max(0, (Number(editForm.paidAmount) || 0) - editNetAmount);
+                              const editChangeAmount = Math.max(0, roundMoney((Number(editForm.paidAmount) || 0) - editNetAmount));
                               return (
                                 <TextField
                                   fullWidth
@@ -2177,7 +2204,7 @@ const SellerSaleEntry = () => {
                           <Grid item xs={12} sm={6} md={3}>
                             {(() => {
                               const editNetAmount = editForm.items.reduce((sum, i) => sum + ((Number(i.perPiecePrice) * Number(i.quantity)) - (Number(i.discount) || 0)), 0) - Number(editForm.discountAmount || 0);
-                              const editChangeAmount = Math.max(0, (Number(editForm.paidAmount) || 0) - editNetAmount);
+                              const editChangeAmount = Math.max(0, roundMoney((Number(editForm.paidAmount) || 0) - editNetAmount));
                               return (
                                 <TextField
                                   fullWidth
@@ -2196,7 +2223,7 @@ const SellerSaleEntry = () => {
                               type="number"
                               value={editForm.discountAmount || ''}
                               onChange={(e) =>
-                                setEditForm({ ...editForm, discountAmount: e.target.value })
+                                setEditForm({ ...editForm, discountAmount: Number(e.target.value) < 0 ? '' : e.target.value })
                               }
                               InputProps={{
                                 inputProps: {
@@ -2265,8 +2292,13 @@ const SellerSaleEntry = () => {
                       const derived = prod ? ((Number(prod.cartonQuantity) || 0) * ppc) + (Number(prod.losePieces) || 0) : 0;
                       const totalPcs = prod ? (Number(prod.totalPieces) || derived) : 0;
                       const qty = Number(item.quantity) || 0;
-                      const remaining = Math.max(0, totalPcs - qty);
-                      const lineSubtotal = (Number(item.perPiecePrice) * Number(item.quantity || 0)) - (Number(item.discount) || 0);
+                      // Current stock already excludes this sale's original pieces: add them back,
+                      // then take every edited line of the same product.
+                      const editedQtyForProduct = editForm.items.reduce((sum, it) => (
+                        item.productId && String(it.productId) === String(item.productId) ? sum + (Number(it.quantity) || 0) : sum
+                      ), 0);
+                      const remaining = Math.max(0, totalPcs + editOriginalQtyFor(item.productId) - editedQtyForProduct);
+                      const lineSubtotal = roundMoney((Number(item.perPiecePrice) * Number(item.quantity || 0)) - (Number(item.discount) || 0));
                       const rawWarranty = prod ? prod.warrantyMonths : null;
                       const warrantyMonths = rawWarranty == null ? 0 : Number(rawWarranty);
                       let warrantyUntil = null;
@@ -2401,7 +2433,7 @@ const SellerSaleEntry = () => {
                                     required
                                     error={isBelow}
                                     helperText={
-                                      isBelow ? `Below suggested selling price Rs. ${suggested}` : ''
+                                      isBelow ? `Below suggested selling price ${currencyPrefix()}${suggested}` : ''
                                     }
                                     InputProps={{
                                       inputProps: {
@@ -2412,7 +2444,7 @@ const SellerSaleEntry = () => {
                                       endAdornment: isBelow ? (
                                         <InputAdornment position="end">
                                           <Tooltip
-                                            title={`Below suggested selling price Rs. ${suggested}`}
+                                            title={`Below suggested selling price ${currencyPrefix()}${suggested}`}
                                             arrow
                                           >
                                             <WarningAmberIcon color="error" />
@@ -2470,13 +2502,13 @@ const SellerSaleEntry = () => {
                             </Grid>
                             <Grid sx={{ width: { xs: '100%' }, mt: 1 }}>
                               <Typography variant="body2" sx={{ textAlign: 'right', fontWeight: 600 }}>
-                                Subtotal: Rs. {lineSubtotal.toLocaleString()}
+                                Subtotal: {currencyPrefix()}{lineSubtotal.toLocaleString()}
                               </Typography>
                             </Grid>
                             {prod && (
                               <Grid item xs={12} sm={6} md={6}>
                                 <Typography variant="body2" color="text.secondary">
-                                  📦 Total Pieces: {totalPcs} (Cart: {ppc > 0 ? Math.floor(totalPcs / ppc) : 0}, Lose: {ppc > 0 ? (totalPcs % ppc) : totalPcs}){qty > 0 && ` → After Edit: Remaining ${remaining} (Cart: ${ppc > 0 ? Math.floor(remaining / ppc) : 0}, Lose: ${ppc > 0 ? (remaining % ppc) : remaining})`}
+                                  📦 Total Pieces: {totalPcs} (Cartons: {ppc > 0 ? Math.floor(totalPcs / ppc) : 0}, Loose: {ppc > 0 ? (totalPcs % ppc) : totalPcs}){qty > 0 && ` → After Edit: Remaining ${remaining} (Cartons: ${ppc > 0 ? Math.floor(remaining / ppc) : 0}, Loose: ${ppc > 0 ? (remaining % ppc) : remaining})`}
                                 </Typography>
                                 {warrantyUntil && (
                                   <Typography
@@ -2512,7 +2544,7 @@ const SellerSaleEntry = () => {
                       const itemDiscounts = editForm.items.reduce((sum, i) => sum + (Number(i.discount) || 0), 0);
                       const globalDiscount = Number(editForm.discountAmount || 0);
                       const totalDiscount = itemDiscounts + globalDiscount;
-                      const netAmount = totalBeforeDiscount - totalDiscount;
+                      const netAmount = roundMoney(totalBeforeDiscount - totalDiscount);
 
                       return (
                         <Grid container spacing={3}>
@@ -2535,7 +2567,7 @@ const SellerSaleEntry = () => {
                                 Total Amount
                               </Typography>
                               <Typography variant="h5" sx={{ fontWeight: 700, color: 'primary.main' }}>
-                                Rs. {totalBeforeDiscount.toLocaleString()}
+                                {currencyPrefix()}{totalBeforeDiscount.toLocaleString()}
                               </Typography>
                             </Box>
                           </Grid>
@@ -2547,7 +2579,7 @@ const SellerSaleEntry = () => {
                                 Total Discount
                               </Typography>
                               <Typography variant="h5" sx={{ fontWeight: 700, color: 'warning.main' }}>
-                                Rs. {totalDiscount.toLocaleString()}
+                                {currencyPrefix()}{totalDiscount.toLocaleString()}
                               </Typography>
                             </Box>
                           </Grid>
@@ -2559,7 +2591,7 @@ const SellerSaleEntry = () => {
                                 Net Amount
                               </Typography>
                               <Typography variant="h5" sx={{ fontWeight: 700, color: 'success.main' }}>
-                                Rs. {netAmount.toLocaleString()}
+                                {currencyPrefix()}{netAmount.toLocaleString()}
                               </Typography>
                             </Box>
                           </Grid>
@@ -2622,10 +2654,18 @@ const SellerSaleEntry = () => {
                 onClick={() => {
                   // prepare refund items from editSale (account for previous refunds)
                   if (!editSale) return;
+                  // Sum per product: the same product may appear on more than one line.
                   const origMap = new Map();
+                  const lineNetMap = new Map();
                   (editSale.items || []).forEach(i => {
-                    origMap.set(String(i.productId || i._id || ''), Number(i.quantity) || 0);
+                    const k = String(i.productId || i._id || '');
+                    const q = toQuantity(i.quantity);
+                    origMap.set(k, (origMap.get(k) || 0) + q);
+                    lineNetMap.set(k, (lineNetMap.get(k) || 0) + toNumber(i.perPiecePrice || i.price) * q - toNumber(i.discount));
                   });
+                  // Share of the invoice-level discount, spread over the item subtotal.
+                  const itemsNetTotal = Array.from(lineNetMap.values()).reduce((s, v) => s + v, 0);
+                  const invoiceDiscountRatio = itemsNetTotal > 0 ? Math.min(1, toNumber(editSale.discountAmount) / itemsNetTotal) : 0;
                   const refundedMap = new Map();
                   (editSale.refunds || []).forEach(r => {
                     (r.items || []).forEach(it => {
@@ -2644,6 +2684,8 @@ const SellerSaleEntry = () => {
                         SKU: info.SKU || '',
                         productName: info.productName || info.name || '',
                         perPiecePrice: Number(info.perPiecePrice || info.price || 0) || 0,
+                        // Estimated refund per piece after line and invoice discounts (the server decides the final amount)
+                        netUnitPrice: origQty > 0 ? Math.max(0, (lineNetMap.get(pid) || 0) / origQty * (1 - invoiceDiscountRatio)) : 0,
                         maxQty: remain,
                         qty: 0,
                         full: false
@@ -2690,7 +2732,7 @@ const SellerSaleEntry = () => {
                   <Grid container spacing={2} alignItems="center">
                     <Grid item xs={12} sm={4}>
                       <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>{ri.productName}</Typography>
-                      <Typography variant="body2" color="text.secondary">Max: {ri.maxQty} | Price: Rs. {ri.perPiecePrice.toLocaleString()}</Typography>
+                      <Typography variant="body2" color="text.secondary">Max: {ri.maxQty} | Price: {currencyPrefix()}{ri.perPiecePrice.toLocaleString()}</Typography>
                     </Grid>
                     <Grid item xs={6} sm={2}>
                       <TextField
@@ -2699,10 +2741,8 @@ const SellerSaleEntry = () => {
                         label="Refund Qty"
                         value={ri.qty === 0 ? '' : ri.qty}
                         onChange={e => {
-                          let v = Number(e.target.value);
-                          if (isNaN(v)) v = 0;
+                          let v = toQuantity(e.target.value);
                           if (v > ri.maxQty) v = ri.maxQty;
-                          if (v < 0) v = 0;
                           const copy = [...refundItems];
                           copy[idx] = { ...ri, qty: v, full: v === ri.maxQty };
                           setRefundItems(copy);
@@ -2724,7 +2764,10 @@ const SellerSaleEntry = () => {
                     </Grid>
                     <Grid item xs={6} sm={2}>
                       <Typography variant="body1" sx={{ fontWeight: 600, textAlign: 'center' }}>
-                        Rs. {(ri.perPiecePrice * ri.qty).toLocaleString()}
+                        {currencyPrefix()}{roundMoney((ri.netUnitPrice ?? ri.perPiecePrice) * ri.qty).toLocaleString()}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', textAlign: 'center' }}>
+                        est. after discounts
                       </Typography>
                     </Grid>
                     <Grid item xs={12} sm={4}>
@@ -2783,7 +2826,7 @@ const SellerSaleEntry = () => {
                     const saleRes = await API.get(`/sales/${editSale._id}`, {  });
                     const dbSale = saleRes.data;
                     const origMap = new Map();
-                    (dbSale.items || []).forEach(it => { origMap.set(String(it.productId || it._id || ''), Number(it.quantity) || 0); });
+                    (dbSale.items || []).forEach(it => { const k = String(it.productId || it._id || ''); origMap.set(k, (origMap.get(k) || 0) + toQuantity(it.quantity)); });
                     const refundedSoFar = new Map();
                     (dbSale.refunds || []).forEach(r => {
                       (r.items || []).forEach(it => {
@@ -2794,7 +2837,7 @@ const SellerSaleEntry = () => {
                     const payloadItems = [];
                     refundItems.forEach(ri => {
                       const maxRemain = Math.max(0, (origMap.get(String(ri.productId)) || 0) - (refundedSoFar.get(String(ri.productId)) || 0));
-                      const qty = Math.min(Number(ri.qty) || 0, maxRemain);
+                      const qty = Math.min(toQuantity(ri.qty), maxRemain);
                       if (qty > 0) {
                         payloadItems.push({ productId: ri.productId, SKU: ri.SKU, productName: ri.productName, quantity: qty });
                       }
@@ -2883,7 +2926,7 @@ const SellerSaleEntry = () => {
                         type="number"
                         value={it.qty || ''}
                         onChange={e => {
-                          const val = Math.max(0, Math.min(Number(e.target.value) || 0, it.maxQty));
+                          const val = Math.min(toQuantity(e.target.value), it.maxQty);
                           setWarrantyItems(prev =>
                             prev.map((row, i) => (i === idx ? { ...row, qty: val } : row))
                           );
@@ -2909,7 +2952,7 @@ const SellerSaleEntry = () => {
                     </Grid>
                     {warrantyFulfillmentMode === 'external-shop' && <Grid item xs={12}>
                       <TextField
-                        fullWidth type="number" label="Price paid per piece at other shop (Rs.)"
+                        fullWidth type="number" label={`Price paid per piece at other shop (${currencyPrefix().trim()})`}
                         value={it.externalUnitCost || ''}
                         onChange={event => setWarrantyItems(previous => previous.map((row, rowIndex) => rowIndex === idx ? { ...row, externalUnitCost: event.target.value } : row))}
                         inputProps={{ min: 0.01, step: '0.01' }}

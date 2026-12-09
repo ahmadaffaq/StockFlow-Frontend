@@ -14,9 +14,11 @@ import {
 } from '@mui/material';
 import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
+import { localDateKey, localMonthKey, saleDueAmount, saleNetAmount } from '../utils/money';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import ReplayIcon from '@mui/icons-material/Replay';
+import { currencyPrefix } from '../utils/businessProfile';
 
 const SellerHome = () => {
   const { darkMode } = useDarkMode();
@@ -48,10 +50,8 @@ const SellerHome = () => {
   }, []);
 
   const now = new Date();
-  const todayKey = now.toISOString().slice(0, 10);
-  const monthKey = `${now.getFullYear()}-${String(
-    now.getMonth() + 1
-  ).padStart(2, '0')}`;
+  const todayKey = localDateKey(now);
+  const monthKey = localMonthKey(now);
 
   const summary = useMemo(() => {
     let totalRevenue = 0;
@@ -63,12 +63,10 @@ const SellerHome = () => {
     const revenueByDay = {};
 
     sales.forEach((s) => {
-      const net = Number(s.netAmount || s.totalAmount || 0);
+      const net = saleNetAmount(s);
       const created = new Date(s.createdAt || s.date || Date.now());
-      const dayKey = created.toISOString().slice(0, 10);
-      const mKey = `${created.getFullYear()}-${String(
-        created.getMonth() + 1
-      ).padStart(2, '0')}`;
+      const dayKey = localDateKey(created);
+      const mKey = localMonthKey(created);
 
       totalRevenue += net;
       totalOrders += 1;
@@ -76,18 +74,16 @@ const SellerHome = () => {
       if (dayKey === todayKey) todayRevenue += net;
       if (mKey === monthKey) monthRevenue += net;
 
-      const status = (s.paymentStatus || '').toString();
-      if (status === 'Unpaid' || status.toLowerCase().includes('partial')) {
-        const paid = Number(s.paidAmount || s.cashAmount || 0);
-        unpaidAmount += Math.max(0, net - paid);
-      }
+      // Every non-paid status (Unpaid, Partial Paid, Credit, ...) can carry a balance.
+      const status = (s.paymentStatus || '').toString().toLowerCase();
+      if (status !== 'paid') unpaidAmount += saleDueAmount(s);
     });
 
     const last7Days = [];
     for (let i = 6; i >= 0; i--) {
       const d = new Date();
       d.setDate(d.getDate() - i);
-      const k = d.toISOString().slice(0, 10);
+      const k = localDateKey(d);
       last7Days.push({ date: k, value: revenueByDay[k] || 0 });
     }
 
@@ -177,7 +173,7 @@ const SellerHome = () => {
               Total Revenue
             </Typography>
             <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-              Rs. {summary.totalRevenue.toLocaleString()}
+              {currencyPrefix()}{summary.totalRevenue.toLocaleString()}
             </Typography>
             <Typography variant="caption" color="success.main">
               All time
@@ -190,7 +186,7 @@ const SellerHome = () => {
               Today&apos;s Revenue
             </Typography>
             <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-              Rs. {summary.todayRevenue.toLocaleString()}
+              {currencyPrefix()}{summary.todayRevenue.toLocaleString()}
             </Typography>
             <Typography variant="caption" color="text.secondary">
               {todayKey}
@@ -203,7 +199,7 @@ const SellerHome = () => {
               This Month
             </Typography>
             <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-              Rs. {summary.monthRevenue.toLocaleString()}
+              {currencyPrefix()}{summary.monthRevenue.toLocaleString()}
             </Typography>
             <Typography variant="caption" color="text.secondary">
               {monthKey}
@@ -216,7 +212,7 @@ const SellerHome = () => {
               Outstanding Amount
             </Typography>
             <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-              Rs. {summary.unpaidAmount.toLocaleString()}
+              {currencyPrefix()}{summary.unpaidAmount.toLocaleString()}
             </Typography>
             <Typography variant="caption" color="warning.main">
               Follow up with customers
@@ -268,7 +264,7 @@ const SellerHome = () => {
                       >
                         <Typography variant="caption">{d.date}</Typography>
                         <Typography variant="caption">
-                          Rs. {d.value.toLocaleString()}
+                          {currencyPrefix()}{d.value.toLocaleString()}
                         </Typography>
                       </Box>
                       <LinearProgress
@@ -328,7 +324,7 @@ const SellerHome = () => {
                       }
                       secondary={
                         <Typography variant="caption" color="text.secondary">
-                          {new Date(s.createdAt || s.date).toLocaleString()} · Rs.{' '}
+                          {new Date(s.createdAt || s.date).toLocaleString()} · {currencyPrefix()}
                           {(s.netAmount || s.totalAmount || 0).toLocaleString()}
                         </Typography>
                       }

@@ -63,6 +63,9 @@ const Header = ({ darkMode = false, setDarkMode = () => {}, user, handleLogout }
     };
     resetMemory();
     if (!user || !tenantId) { setNotificationTenantId(''); return undefined; }
+    // Must run before the effect returns its cleanup; the bell and desktop
+    // notifications only show once this matches the signed-in tenant.
+    setNotificationTenantId(tenantId);
     const readAll = () => {
       try {
         const raw = localStorage.getItem(keys.salesLatest);
@@ -331,8 +334,6 @@ const Header = ({ darkMode = false, setDarkMode = () => {}, user, handleLogout }
       if (warrantyPollingInterval) clearInterval(warrantyPollingInterval);
       if (refundPollingInterval) clearInterval(refundPollingInterval);
     };
-
-    setNotificationTenantId(tenantId);
   }, [user, tenantId]);
 
   const uniqueSalesHistory = dedupeNotifications(history, 'sale');
@@ -359,7 +360,7 @@ const Header = ({ darkMode = false, setDarkMode = () => {}, user, handleLogout }
         const nt = new Notification(title, { body });
         nt.onclick = () => {
           try { window.focus(); } catch (e) {}
-          try { window.location.href = `/admin/product-list?highlight=${encodeURIComponent(n.items[0]?.productId || '')}&type=warranty`; } catch (e) {}
+          try { window.location.href = `/admin/products?highlight=${encodeURIComponent(n.items[0]?.productId || '')}&type=warranty`; } catch (e) {}
           nt.close();
         };
       }

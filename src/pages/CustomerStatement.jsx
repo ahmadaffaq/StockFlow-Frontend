@@ -12,6 +12,13 @@ import PrintIcon from '@mui/icons-material/Print';
 import ReceiptIcon from '@mui/icons-material/Receipt';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import AddPaymentModal from '../components/AddPaymentModal';
+import { toNumber, roundMoney, saleNetAmount, salePaidAmount } from '../utils/money';
+import { currencyPrefix } from '../utils/businessProfile';
+
+const entryTime = (entry) => {
+  const time = new Date(entry?.transactionDate || entry?.date || entry?.createdAt).getTime();
+  return Number.isNaN(time) ? 0 : time;
+};
 
 const CustomerStatement = () => {
   const { customerId } = useParams();
@@ -39,6 +46,13 @@ const CustomerStatement = () => {
             ledgerData = res.data;
             const custRes = await API.get(`/customers/${customerId}`).catch(() => null);
             customerInfo = custRes?.data;
+            // Registered customers store their balance as currentBalance.
+            if (customerInfo && (customerInfo.currentBalance !== undefined || customerInfo.remainingBalance !== undefined)) {
+              customerInfo = {
+                ...customerInfo,
+                remainingBalance: toNumber(customerInfo.currentBalance ?? customerInfo.remainingBalance),
+              };
+            }
           }
         } catch (e) {
           console.log('Formal ledger API failed, falling back to sales aggregation');
@@ -69,11 +83,11 @@ const CustomerStatement = () => {
         let totalPaid = 0;
 
         customerSales.forEach(s => {
-          const net = Number(s.netAmount || s.totalAmount || 0);
-          const paid = Number(s.paidAmount || s.cashAmount || 0);
-          
-          totalPurchases += net;
-          totalPaid += paid;
+          const net = saleNetAmount(s);
+          const paid = salePaidAmount(s);
+
+          totalPurchases = roundMoney(totalPurchases + net);
+          totalPaid = roundMoney(totalPaid + paid);
 
           // Add Invoice Entry
           entries.push({
@@ -108,13 +122,13 @@ const CustomerStatement = () => {
             _id: customerId,
             totalPurchases,
             totalPaid,
-            remainingBalance: totalPurchases - totalPaid
+            remainingBalance: roundMoney(totalPurchases - totalPaid)
           };
         } else {
           // Update customer info totals if they were derived
           customerInfo.totalPurchases = totalPurchases;
           customerInfo.totalPaid = totalPaid;
-          customerInfo.remainingBalance = (customerInfo.previousDue || 0) + totalPurchases - totalPaid;
+          customerInfo.remainingBalance = roundMoney(toNumber(customerInfo.previousDue) + totalPurchases - totalPaid);
         }
       }
 
@@ -137,18 +151,29 @@ const CustomerStatement = () => {
   // Calculate running balance locally
   const ledgerWithBalance = useMemo(() => {
     if (!data || !data.ledger) return [];
-    let currentBalance = data.customer?.previousDue || 0;
-    
-    return data.ledger.map(entry => {
-      // Handle both backend ledger (debit/credit) and derived ledger (amount + type)
-      const isDebit = entry.transactionType === 'Sale' || entry.type === 'Invoice' || entry.debit > 0;
-      const amount = entry.amount || (isDebit ? entry.debit : entry.credit);
+    let currentBalance = toNumber(data.customer?.previousDue);
 
-      if (isDebit) {
-        currentBalance += amount;
+    // Running balance only makes sense oldest-first; don't rely on API order.
+    // Array.prototype.sort is stable, so same-time entries keep their order.
+    const ordered = [...data.ledger].sort((a, b) => entryTime(a) - entryTime(b));
+
+    return ordered.map(entry => {
+      // Backend ledger rows carry explicit debit/credit columns; use them when present.
+      // Derived rows (from sales) carry amount + type instead.
+      const debit = toNumber(entry.debit);
+      const credit = toNumber(entry.credit);
+      let isDebit;
+      let amount;
+      if (debit > 0 || credit > 0) {
+        const net = roundMoney(debit - credit);
+        isDebit = net >= 0;
+        amount = Math.abs(net);
       } else {
-        currentBalance -= amount;
+        isDebit = entry.transactionType === 'Sale' || entry.type === 'Invoice';
+        amount = toNumber(entry.amount);
       }
+
+      currentBalance = roundMoney(isDebit ? currentBalance + amount : currentBalance - amount);
       
       return { 
         ...entry, 
@@ -172,7 +197,7 @@ const CustomerStatement = () => {
       'Previous Due / Opening Balance',
       '',
       '',
-      `Rs. ${(data.customer.previousDue || 0).toLocaleString()}`
+      `${currencyPrefix()}${(data.customer.previousDue || 0).toLocaleString()}`
     ]);
 
     // Ledger transactions
@@ -253,19 +278,19 @@ const CustomerStatement = () => {
             <Grid container spacing={2}>
               <Grid item xs={6} sm={3}>
                 <Typography variant="caption" color="text.secondary">Opening Due</Typography>
-                <Typography variant="h6">Rs. {(customer.previousDue || 0).toLocaleString()}</Typography>
+                <Typography variant="h6">{currencyPrefix()}{(customer.previousDue || 0).toLocaleString()}</Typography>
               </Grid>
               <Grid item xs={6} sm={3}>
                 <Typography variant="caption" color="text.secondary">Total Purchases</Typography>
-                <Typography variant="h6" color="primary.main">Rs. {(customer.totalPurchases || 0).toLocaleString()}</Typography>
+                <Typography variant="h6" color="primary.main">{currencyPrefix()}{(customer.totalPurchases || 0).toLocaleString()}</Typography>
               </Grid>
               <Grid item xs={6} sm={3}>
                 <Typography variant="caption" color="text.secondary">Total Payments</Typography>
-                <Typography variant="h6" color="success.main">Rs. {(customer.totalPaid || 0).toLocaleString()}</Typography>
+                <Typography variant="h6" color="success.main">{currencyPrefix()}{(customer.totalPaid || 0).toLocaleString()}</Typography>
               </Grid>
               <Grid item xs={6} sm={3}>
                 <Typography variant="caption" color="text.secondary">Current Balance</Typography>
-                <Typography variant="h6" color="error.main" sx={{ fontWeight: 700 }}>Rs. {(customer.remainingBalance || 0).toLocaleString()}</Typography>
+                <Typography variant="h6" color="error.main" sx={{ fontWeight: 700 }}>{currencyPrefix()}{(customer.remainingBalance || 0).toLocaleString()}</Typography>
               </Grid>
             </Grid>
           </Paper>
@@ -307,7 +332,7 @@ const CustomerStatement = () => {
                 <TableCell align="center">-</TableCell>
                 <TableCell align="right">-</TableCell>
                 <TableCell align="right">-</TableCell>
-                <TableCell align="right" sx={{ fontWeight: 700 }}>Rs. {(customer.previousDue || 0).toLocaleString()}</TableCell>
+                <TableCell align="right" sx={{ fontWeight: 700 }}>{currencyPrefix()}{(customer.previousDue || 0).toLocaleString()}</TableCell>
               </TableRow>
 
               {ledgerWithBalance.length > 0 ? ledgerWithBalance.map((entry, index) => {
@@ -365,13 +390,13 @@ const CustomerStatement = () => {
                       ) : '-'}
                     </TableCell>
                     <TableCell align="right" sx={{ color: 'error.main' }}>
-                      {entry.isDebit ? `Rs. ${entry.displayAmount.toLocaleString()}` : '-'}
+                      {entry.isDebit ? `${currencyPrefix()}${entry.displayAmount.toLocaleString()}` : '-'}
                     </TableCell>
                     <TableCell align="right" sx={{ color: 'success.main' }}>
-                      {!entry.isDebit ? `Rs. ${entry.displayAmount.toLocaleString()}` : '-'}
+                      {!entry.isDebit ? `${currencyPrefix()}${entry.displayAmount.toLocaleString()}` : '-'}
                     </TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>
-                      Rs. {entry.runningBalance.toLocaleString()}
+                      {currencyPrefix()}{entry.runningBalance.toLocaleString()}
                     </TableCell>
                   </TableRow>
                 );

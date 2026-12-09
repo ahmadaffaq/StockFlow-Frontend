@@ -9,7 +9,8 @@ const SellerDashboard = ({ darkMode, setDarkMode, user, handleLogout }) => {
     <Box sx={{ display: 'flex' }}>
       <Header darkMode={darkMode} setDarkMode={setDarkMode} user={user} handleLogout={handleLogout} />
       <SellerSidebar user={user} handleLogout={handleLogout} />
-      <Box component="main" sx={{ flexGrow: 1, p: 3 }}>
+      {/* minWidth: 0 keeps wide tables scrolling inside their own container. */}
+      <Box component="main" sx={{ flexGrow: 1, minWidth: 0, p: { xs: 1.5, sm: 3 } }}>
         <Toolbar />
         <Outlet />
       </Box>

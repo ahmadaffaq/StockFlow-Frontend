@@ -1,4 +1,6 @@
 // utility for generating invoice HTML used across various components
+import { getBusinessDetails, getCachedBusinessProfile, escapeHtml, currencyPrefix } from './businessProfile';
+import { toNumber, roundMoney } from './money';
 
 // Helper: split product name into 2 lines (first 4 words on line 1, rest on line 2)
 function splitProductName(name) {
@@ -10,34 +12,9 @@ function splitProductName(name) {
   return `<span style="display:block;line-height:1.4">${line1}</span><span style="display:block;line-height:1.4">${line2}</span>`;
 }
 
-function getBusinessInvoiceDetails(invoice = {}) {
-  try {
-    const user = JSON.parse(localStorage.getItem('user') || '{}');
-    const tenantId = invoice.tenantId || invoice.businessId || user.tenantId || user.businessId || user.organizationId;
-    const cacheKey = tenantId ? `stockflow:business-profile:${tenantId}` : '';
-    const cached = JSON.parse(cacheKey ? localStorage.getItem(cacheKey) || '{}' : '{}');
-    const profile = cached.profile || cached.businessProfile || cached.business || cached;
-    const invoiceSettings = profile.invoiceDetails || profile.invoice || {};
-    const first = (...values) => values.find(value => value !== undefined && value !== null && value !== '');
-    const format = value => typeof value === 'object' ? Object.values(value).filter(Boolean).join(', ') : value;
-    return {
-      name: first(invoice.businessName, invoiceSettings.businessName, invoiceSettings.name, profile.businessName, profile.name, 'StockFlow'),
-      address: format(first(invoiceSettings.address, profile.invoiceAddress, profile.address, '')),
-      city: first(invoiceSettings.city, profile.city, ''),
-      phone: first(invoiceSettings.phone, profile.invoicePhone, profile.phone, ''),
-      email: first(invoiceSettings.email, profile.invoiceEmail, profile.email, ''),
-      taxNumber: first(invoiceSettings.taxNumber, invoiceSettings.taxId, profile.invoiceTaxNumber, profile.taxNumber, profile.taxId, ''),
-    };
-  } catch {
-    return { name: 'StockFlow', address: '', city: '', phone: '', email: '', taxNumber: '' };
-  }
-}
-
-function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, character => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[character]);
-}
+// The tenant is resolved from the signed-in user in Redux (the app never stores
+// the user in localStorage), so invoices show the tenant's own business details.
+const getBusinessInvoiceDetails = (invoice = {}) => getBusinessDetails(invoice);
 
 export function generateInvoiceHTML(invoice, products = []) {
   const business = getBusinessInvoiceDetails(invoice);
@@ -59,31 +36,34 @@ export function generateInvoiceHTML(invoice, products = []) {
     });
   });
 
+  // Per-line figures. When the same product appears on several lines, the refunded
+  // quantity for that product is consumed line by line (not subtracted from every line).
+  const refundPool = new Map(refundQtyMap);
+  const lineInfo = (invoice.items || []).map(i => {
+    const key = String(i.productId || i.SKU || i._id || '');
+    const origQty = toNumber(i.quantity);
+    const refundedQty = Math.min(origQty, Math.max(0, toNumber(refundPool.get(key))));
+    refundPool.set(key, toNumber(refundPool.get(key)) - refundedQty);
+    const keyRefundQty = toNumber(refundQtyMap.get(key));
+    const refundAmt = keyRefundQty > 0 ? roundMoney(toNumber(refundAmtMap.get(key)) * refundedQty / keyRefundQty) : 0;
+    const remainingQty = Math.max(0, origQty - refundedQty);
+    // The line discount is spread over the units, so refunded units take their share with them.
+    const lineDiscount = origQty > 0 ? toNumber(i.discount) * remainingQty / origQty : 0;
+    const itemSubtotal = Math.max(0, roundMoney(toNumber(i.perPiecePrice) * remainingQty - lineDiscount));
+    return { origQty, refundedQty, refundAmt, remainingQty, itemSubtotal };
+  });
+
   const hasSavedNetAmount = invoice.netAmount !== undefined && invoice.netAmount !== null;
   let netAmount;
   if (hasSavedNetAmount) {
-    netAmount = Number(invoice.netAmount) || 0;
+    netAmount = toNumber(invoice.netAmount);
   } else {
-    netAmount = (invoice.items || []).reduce((s, i) => {
-      const key = String(i.productId || i.SKU || i._id || '');
-      const origQty = Number(i.quantity) || 0;
-      const refundedQty = Number(refundQtyMap.get(key) || 0);
-      const usedQty = Math.max(0, origQty - refundedQty);
-      return s + ((Number(i.perPiecePrice) || 0) * usedQty - (Number(i.discount) || 0));
-    }, 0);
+    netAmount = lineInfo.reduce((s, l) => s + l.itemSubtotal, 0);
+    if (toNumber(invoice.discountAmount) > 0) netAmount -= toNumber(invoice.discountAmount);
+    netAmount = Math.max(0, roundMoney(netAmount));
   }
 
-  if (!hasSavedNetAmount && invoice.discountAmount && Number(invoice.discountAmount) > 0) {
-    netAmount -= Number(invoice.discountAmount);
-  }
-
-  const totalWithoutDiscount = (invoice.items || []).reduce((s, i) => {
-    const key = String(i.productId || i.SKU || i._id || '');
-    const origQty = Number(i.quantity) || 0;
-    const refundedQty = Number(refundQtyMap.get(key) || 0);
-    const usedQty = Math.max(0, origQty - refundedQty);
-    return s + Math.max(0, ((Number(i.perPiecePrice) || 0) * usedQty) - (Number(i.discount) || 0));
-  }, 0);
+  const totalWithoutDiscount = roundMoney(lineInfo.reduce((s, l) => s + l.itemSubtotal, 0));
 
   const hasRefunds = (invoice.refunds || []).length > 0;
 
@@ -311,19 +291,14 @@ export function generateInvoiceHTML(invoice, products = []) {
             <tbody>
               ${(invoice.items || []).map((i, idx) => {
                 const warrantyString = warrantyForItem(i);
-                const key = String(i.productId || i.SKU || i._id || '');
-                const origQty      = Number(i.quantity) || 0;
-                const refundedQty  = Number(refundQtyMap.get(key) || 0);
-                const refundAmt    = Number(refundAmtMap.get(key) || 0);
-                const remainingQty = Math.max(0, origQty - refundedQty);
-                const itemSubtotal = Math.max(0, ((Number(i.perPiecePrice) || 0) * remainingQty) - (Number(i.discount) || 0));
+                const { origQty, refundedQty, refundAmt, itemSubtotal } = lineInfo[idx];
                 return `
                 <tr>
                   <td>${idx + 1}</td>
                   <td>${splitProductName(i.productName)}</td>
                   <td class="text-right">${origQty}${refundedQty ? `<br>(-${refundedQty})` : ''}</td>
                   <td class="text-right">${Number(i.perPiecePrice || 0).toLocaleString()}</td>
-                  ${hasRefunds ? `<td class="text-right">${refundAmt ? 'Rs.' + refundAmt.toLocaleString() : '-'}</td>` : ''}
+                  ${hasRefunds ? `<td class="text-right">${refundAmt ? currencyPrefix() + refundAmt.toLocaleString() : '-'}</td>` : ''}
                   <td class="text-right">${warrantyString}</td>
                   ${itemsHaveDiscount ? `<td class="text-right">${i.discount || 0}</td>` : ''}
                   <td class="text-right">${Number(itemSubtotal).toLocaleString()}</td>
@@ -332,7 +307,7 @@ export function generateInvoiceHTML(invoice, products = []) {
 
               <tr class="total-row">
                 <td colspan="${5 + (hasRefunds ? 1 : 0) + (itemsHaveDiscount ? 1 : 0)}"><strong>Total</strong></td>
-                <td class="text-right"><strong>Rs.${Number(totalWithoutDiscount).toLocaleString()}</strong></td>
+                <td class="text-right"><strong>${currencyPrefix()}${Number(totalWithoutDiscount).toLocaleString()}</strong></td>
               </tr>
             </tbody>
           </table>
@@ -352,24 +327,24 @@ export function generateInvoiceHTML(invoice, products = []) {
 
               let extra = '';
               if (invoice.paymentStatus === 'Partial Paid') {
-                const remaining = Math.max(0, netAmount - (invoice.paidAmount || 0));
+                const remaining = Math.max(0, roundMoney(netAmount - toNumber(invoice.paidAmount)));
                 const parts = Array.isArray(invoice.paymentParts) && invoice.paymentParts.length > 0
                   ? invoice.paymentParts
-                  : [{ amount: paidVal, date: new Date(invoice.createdAt || invoice.date).toISOString().split('T')[0] }];
+                  : [{ amount: paidVal, date: invoice.createdAt || invoice.date || null }];
                 const partsHtml = parts.map((p, i2) =>
-                  `<div class="row"><span>Payment ${i2 + 1} (${p.date ? new Date(p.date).toLocaleDateString() : '-'})</span><span>Rs. ${Number(p.amount || 0).toLocaleString()}</span></div>`
+                  `<div class="row"><span>Payment ${i2 + 1} (${p.date ? new Date(p.date).toLocaleDateString() : '-'})</span><span>${currencyPrefix()}${Number(p.amount || 0).toLocaleString()}</span></div>`
                 ).join('');
-                extra = `${partsHtml}<div class="row bold"><span>Remaining</span><span>Rs. ${remaining.toLocaleString()}</span></div>`;
+                extra = `${partsHtml}<div class="row bold"><span>Remaining</span><span>${currencyPrefix()}${remaining.toLocaleString()}</span></div>`;
               } else if (invoice.paymentStatus === 'Credit') {
                 extra = `<div class="row"><span>Due Date</span><span>${invoice.dueDate ? new Date(invoice.dueDate).toLocaleDateString() : '-'}</span></div>`;
               }
 
               return `
-                ${discountVal > 0 ? `<div class="row"><span>Discount</span><span>Rs. ${Number(discountVal).toLocaleString()}</span></div>` : ''}
-                <div class="row bold"><span>Total Amount</span><span>Rs. ${Number(grossTotal).toLocaleString()}</span></div>
-                <div class="row bold"><span>Paid Amount</span><span>Rs. ${Number(paidVal).toLocaleString()}</span></div>
-                ${totalRefundAmount > 0 ? `<div class="row"><span>Refunded</span><span>Rs. ${totalRefundAmount.toLocaleString()}</span></div>` : ''}
-                <div class="row"><span>Change</span><span>Rs. ${Number(changeVal).toLocaleString()}</span></div>
+                ${discountVal > 0 ? `<div class="row"><span>Discount</span><span>${currencyPrefix()}${Number(discountVal).toLocaleString()}</span></div>` : ''}
+                <div class="row bold"><span>Total Amount</span><span>${currencyPrefix()}${Number(grossTotal).toLocaleString()}</span></div>
+                <div class="row bold"><span>Paid Amount</span><span>${currencyPrefix()}${Number(paidVal).toLocaleString()}</span></div>
+                ${totalRefundAmount > 0 ? `<div class="row"><span>Refunded</span><span>${currencyPrefix()}${totalRefundAmount.toLocaleString()}</span></div>` : ''}
+                <div class="row"><span>Change</span><span>${currencyPrefix()}${Number(changeVal).toLocaleString()}</span></div>
                 ${extra}
               `;
             })()}
@@ -405,14 +380,7 @@ export function generateInvoiceHTML(invoice, products = []) {
 }
 
 export function generateWarrantySlipHTML({ sale = {}, claim = {}, businessProfile = {} } = {}) {
-  let cachedProfile = {};
-  try {
-    const user = JSON.parse(localStorage.getItem('user') || '{}');
-    const tenantId = sale.tenantId || user.tenantId || user.businessId || user.organizationId;
-    const cached = tenantId ? JSON.parse(localStorage.getItem(`stockflow:business-profile:${tenantId}`) || '{}') : {};
-    cachedProfile = cached.profile || cached.businessProfile || cached.business || cached;
-  } catch { /* use the profile fetched from the API */ }
-  const profile = { ...cachedProfile, ...businessProfile };
+  const profile = { ...getCachedBusinessProfile(sale), ...businessProfile };
   const businessName = profile.name || profile.businessName || sale.businessName || 'Business';
   const ownerPhone = profile.phone || profile.invoicePhone || 'Not provided';
   const claimedAt = new Date(claim.createdAt || Date.now());

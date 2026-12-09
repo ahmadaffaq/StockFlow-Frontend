@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, Typography, Button, Grid, Paper, useTheme, useMediaQuery } from '@mui/material';
+import { Box, Typography, Button, Grid, Paper, Toolbar, useTheme, useMediaQuery } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import Header from '../components/Header';
 import { useDarkMode } from '../context/DarkModeContext';
@@ -13,7 +13,8 @@ const HomePage = () => {
   return (
     <>
       <Header darkMode={darkMode} setDarkMode={setDarkMode} user={null} handleLogout={() => {}} />
-      <Box sx={{ 
+      <Toolbar />
+      <Box sx={{
         minHeight: '100vh', 
         background: darkMode ? 'linear-gradient(135deg, #1e1e1e 0%, #121212 100%)' : 'linear-gradient(135deg, #e3f2fd 0%, #fff 100%)', 
         py: { xs: 4, sm: 6, md: 8 }, 

@@ -13,6 +13,27 @@ import VisibilityIcon from '@mui/icons-material/Visibility';
 import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
 import { Alert } from '@mui/material';
+import { currencyPrefix } from '../utils/businessProfile';
+
+// Available pieces: trust the backend's totalPieces whenever it is a real number
+// (including 0); only derive from cartons/loose when it is missing.
+const resolveTotalPieces = (p) => {
+  const backendTotal = p.totalPieces;
+  if (backendTotal !== undefined && backendTotal !== null && backendTotal !== '' && Number.isFinite(Number(backendTotal))) {
+    return Number(backendTotal);
+  }
+  return ((Number(p.cartonQuantity) || 0) * (Number(p.piecesPerCarton) || 0)) + (Number(p.losePieces) || 0);
+};
+
+// Low stock: at/below reorder level when set; otherwise less than one full carton
+// (or <= 10 pcs when the product has no carton size).
+const DEFAULT_LOW_STOCK_PIECES = 10;
+const isLowStock = (totalPieces, piecesPerCarton, reorderLevel) => {
+  if (reorderLevel > 0) return totalPieces <= reorderLevel;
+  return piecesPerCarton > 0 ? totalPieces < piecesPerCarton : totalPieces <= DEFAULT_LOW_STOCK_PIECES;
+};
+
+const NUMERIC_PRODUCT_FIELDS = ['cartonQuantity', 'piecesPerCarton', 'losePieces', 'costPerPiece', 'sellingPerPiece', 'warrantyMonths', 'warrantyClaimedPieces'];
 
 const categories = [
   'Electronics', 'Clothing', 'Home Appliances', 'Books', 'Other'
@@ -106,28 +127,6 @@ const AdminProductList = () => {
     fetchVendors();
   }, []);
 
-  // Analytics (fix NaN and Rs)
-  const totalProducts = items.length;
-  // Use carton logic for value/profit
-  const totalInventoryValue = items.reduce((sum, p) => {
-    const cartonQuantity = Number(p.cartonQuantity) || 0;
-    const piecesPerCarton = Number(p.piecesPerCarton) || 0;
-    const losePieces = Number(p.losePieces) || 0;
-    const costPerPiece = Number(p.costPerPiece) || 0;
-    const derivedTotalPieces = (cartonQuantity * piecesPerCarton) + losePieces;
-    const totalPieces = Number(p.totalPieces) || derivedTotalPieces;
-    return sum + (costPerPiece * totalPieces);
-  }, 0);
-  const totalProfit = items.reduce((sum, p) => {
-    const cartonQuantity = Number(p.cartonQuantity) || 0;
-    const piecesPerCarton = Number(p.piecesPerCarton) || 0;
-    const losePieces = Number(p.losePieces) || 0;
-    const costPerPiece = Number(p.costPerPiece) || 0;
-    const sellingPerPiece = Number(p.sellingPerPiece) || 0;
-    const derivedTotalPieces = (cartonQuantity * piecesPerCarton) + losePieces;
-    const totalPieces = Number(p.totalPieces) || derivedTotalPieces;
-    return sum + ((sellingPerPiece - costPerPiece) * totalPieces);
-  }, 0);
 
   // Filtering
   const filteredItems = items.filter(product => {
@@ -141,6 +140,19 @@ const AdminProductList = () => {
     const matchesBrand = filterBrand ? product.brand === filterBrand : true;
     return matchesSearch && matchesCategory && matchesBrand;
   });
+
+  // Analytics: computed from the products currently shown (current tab + search/filters),
+  // so trashed/draft or filtered-out products are not included.
+  const totalProducts = filteredItems.length;
+  const totalInventoryValue = filteredItems.reduce((sum, p) => {
+    const costPerPiece = Number(p.costPerPiece) || 0;
+    return sum + (costPerPiece * resolveTotalPieces(p));
+  }, 0);
+  const totalProfit = filteredItems.reduce((sum, p) => {
+    const costPerPiece = Number(p.costPerPiece) || 0;
+    const sellingPerPiece = Number(p.sellingPerPiece) || 0;
+    return sum + ((sellingPerPiece - costPerPiece) * resolveTotalPieces(p));
+  }, 0);
 
   const handleEditClick = (product) => {
     setEditProduct(product);
@@ -190,7 +202,22 @@ const AdminProductList = () => {
       // The API derives available stock from carton quantity, loose pieces, and
       // warranty claimed pieces. Preserve the entered quantities and let it
       // recalculate; adjusting totalPieces here would reduce stock twice.
-      await API.put(`/products/${editProduct._id}`, form);
+      const payload = { ...form };
+      for (const field of NUMERIC_PRODUCT_FIELDS) {
+        const raw = payload[field];
+        if (raw === undefined) continue;
+        if (raw === '' || raw === null) {
+          payload[field] = field === 'warrantyMonths' ? 12 : 0;
+          continue;
+        }
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value < 0) {
+          setError(`${field} must be a non-negative number.`);
+          return;
+        }
+        payload[field] = value;
+      }
+      await API.put(`/products/${editProduct._id}`, payload);
       setOpen(false);
       setEditProduct(null);
       setError('');
@@ -238,26 +265,18 @@ const AdminProductList = () => {
       <Box sx={{ mt: 2, width: '100%' }}>
         <Typography variant="h4" gutterBottom fontWeight={700}>Product List</Typography>
         {/* Analytics */}
-        <Grid container spacing={2} sx={{ mb: 3, px: { xs: 1, sm: 1 }, mt: '2px', }}>
-          <Grid columns={12}>
-            <Paper elevation={3} sx={{ p: 2, textAlign: 'center', mb: 2, mx: '12px', bgcolor: darkMode ? '#1e1e1e' : 'inherit' }}>
-              <Typography variant="subtitle2" sx={{ color: darkMode ? '#000' : 'text.secondary' }}>Total Products</Typography>
-              <Typography variant="h5" color="primary" fontWeight={700}>{formatNum(totalProducts)}</Typography>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', sm: 'repeat(3, minmax(0,1fr))' }, gap: 2, mb: 3 }}>
+          {[
+            { label: 'Products', value: formatNum(totalProducts), color: 'primary.main' },
+            { label: 'Inventory value (at cost)', value: `${currencyPrefix()}${formatNum(Number(totalInventoryValue.toFixed(2)))}`, color: 'success.main' },
+            { label: 'Potential profit on stock', value: `${currencyPrefix()}${formatNum(Number(totalProfit.toFixed(2)))}`, color: 'info.main' },
+          ].map(card => (
+            <Paper key={card.label} variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+              <Typography variant="body2" color="text.secondary">{card.label}</Typography>
+              <Typography variant="h5" sx={{ color: card.color, fontWeight: 700, whiteSpace: 'nowrap', fontSize: { xs: '1.35rem', md: '1.5rem' } }}>{card.value}</Typography>
             </Paper>
-          </Grid>
-          <Grid columns={12}>
-            <Paper elevation={3} sx={{ p: 2, textAlign: 'center', mb: 2, mx: '12px', bgcolor: darkMode ? '#1e1e1e' : 'inherit' }}>
-              <Typography variant="subtitle2" sx={{ color: darkMode ? '#000' : 'text.secondary' }}>Total Inventory Value</Typography>
-              <Typography variant="h5" color="success.main" fontWeight={700}>Rs. {formatNum(Number(totalInventoryValue.toFixed(2)))}</Typography>
-            </Paper>
-          </Grid>
-          <Grid columns={12}>
-            <Paper elevation={3} sx={{ p: 2, textAlign: 'center', mb: 2, mx: '12px', bgcolor: darkMode ? '#1e1e1e' : 'inherit' }}>
-              <Typography variant="subtitle2" sx={{ color: darkMode ? '#000' : 'text.secondary' }}>Total Profit</Typography>
-              <Typography variant="h5" color="info.main" fontWeight={700}>Rs. {formatNum(Number(totalProfit.toFixed(2)))}</Typography>
-            </Paper>
-          </Grid>
-        </Grid>
+          ))}
+        </Box>
         <Divider sx={{ mb: 3 }} />
         <Tabs value={productView} onChange={(_event, value) => setProductView(value)} sx={{ mb: 2 }}>
           <Tab value="active" label={`Products (${items.filter(p => (p.status || 'active') === 'active').length})`} />
@@ -267,11 +286,12 @@ const AdminProductList = () => {
         {/* Filtering */}
         <Box sx={{ display: 'flex', gap: 2, mb: 3, flexWrap: 'wrap', justifyContent: 'left' }}>
           <TextField
-            label="Search by Name, Category, SKU"
+            placeholder="Search name, category or SKU"
             value={search}
             onChange={e => setSearch(e.target.value)}
-            InputProps={{ endAdornment: <InputAdornment position="end"><SearchIcon /></InputAdornment> }}
-            sx={{ minWidth: { xs: '100%', sm: 260 } }}
+            InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon /></InputAdornment> }}
+            inputProps={{ 'aria-label': 'Search products' }}
+            sx={{ flex: '1 1 260px', minWidth: { xs: '100%', sm: 260 } }}
           />
           <TextField
             select
@@ -307,16 +327,14 @@ const AdminProductList = () => {
             const costPerPiece = Number(product.costPerPiece) || 0;
             const costPerCarton = (piecesPerCarton * costPerPiece) || 0; // per-carton
             const sellingPerPiece = Number(product.sellingPerPiece) || 0;
-            const derivedTotalPieces = (cartonQuantity * piecesPerCarton) + losePieces;
-            const totalPieces = Number(product.totalPieces) || derivedTotalPieces;
+            const totalPieces = resolveTotalPieces(product);
             const displayCartons = piecesPerCarton > 0 ? Math.floor(totalPieces / piecesPerCarton) : cartonQuantity;
             const displayLosePieces = piecesPerCarton > 0 ? (totalPieces % piecesPerCarton) : losePieces;
-            const stockQuantity = displayCartons + (displayLosePieces > 0 ? 1 : 0);
             const perPieceProfit = sellingPerPiece - costPerPiece;
             const totalUnitProfit = perPieceProfit * totalPieces;
             const totalUnitCost = costPerPiece * totalPieces;
             const reorderLevel = Number(product.reorderLevel) || 0;
-            const isLow = reorderLevel > 0 ? totalPieces <= reorderLevel : stockQuantity <= 1;
+            const isLow = isLowStock(totalPieces, piecesPerCarton, reorderLevel);
             return (
               <Grid item xs={12} sm={6} md={4} lg={3} key={product._id} sx={{ display: 'flex', justifyContent: 'center' }}>
                 <Card elevation={6} sx={{ borderRadius: 3, overflow: 'hidden', position: 'relative', width: { xs: '100%', sm: 360, md: 385 }, minHeight: 420, boxShadow: 6 }}>
@@ -355,7 +373,7 @@ const AdminProductList = () => {
                       </Alert>
                     )}
                     <Typography variant="body1" color="primary"><b>Total Pieces: {formatNum(totalPieces)}</b></Typography>
-                    <Typography variant="body1" color="info.main"><b>Stock Quantity: (Cart: {formatNum(displayCartons)}, Lose: {formatNum(displayLosePieces)})</b></Typography>
+                    <Typography variant="body1" color="info.main"><b>Stock Quantity: (Cartons: {formatNum(displayCartons)}, Loose: {formatNum(displayLosePieces)})</b></Typography>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                       {product.subCategory && (
                         <Chip
@@ -374,15 +392,15 @@ const AdminProductList = () => {
                     {product.warehouseAddress && <Typography variant="body2">Warehouse Address: {product.warehouseAddress}</Typography>}
                     <Typography variant="body2">Carton Quantity: {formatNum(displayCartons)}</Typography>
                     <Typography variant="body2">Pieces Per Carton: {formatNum(piecesPerCarton)}</Typography>
-                    <Typography variant="body2">Lose Pieces: {formatNum(displayLosePieces)}</Typography>
-                    <Typography variant="body2">Cost Per Piece: Rs. {formatNum(costPerPiece)}</Typography>
-                    <Typography variant="body2">Cost Per Carton: Rs. {formatNum(costPerCarton)}</Typography>
-                    <Typography variant="body2">Selling Per Piece: Rs. {formatNum(sellingPerPiece)}</Typography>
+                    <Typography variant="body2">Loose Pieces: {formatNum(displayLosePieces)}</Typography>
+                    <Typography variant="body2">Cost Per Piece: {currencyPrefix()}{formatNum(costPerPiece)}</Typography>
+                    <Typography variant="body2">Cost Per Carton: {currencyPrefix()}{formatNum(costPerCarton)}</Typography>
+                    <Typography variant="body2">Selling Per Piece: {currencyPrefix()}{formatNum(sellingPerPiece)}</Typography>
                     <Typography variant="body2">
                       Warranty coverage:{' '}
                       {Number(product.warrantyMonths || 0) > 0
                         ? (Number(product.warrantyMonths) >= 12
-                          ? `${(Number(product.warrantyMonths) / 12).toFixed(1).replace(/\\.0$/, '')} Year(s)`
+                          ? `${(Number(product.warrantyMonths) / 12).toFixed(1).replace(/\.0$/, '')} Year(s)`
                           : `${Number(product.warrantyMonths)} Month(s)`)
                         : 'No Warranty'}
                     </Typography>
@@ -402,13 +420,13 @@ const AdminProductList = () => {
                     <Divider sx={{ my: 1 }} />
                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
                       <Typography variant="body2" color="success.main" fontWeight={600}>
-                        Per Piece Profit: Rs. {formatNum(perPieceProfit)}
+                        Per Piece Profit: {currencyPrefix()}{formatNum(perPieceProfit)}
                       </Typography>
                       <Typography variant="body2" color="success.main" fontWeight={600}>
-                        Total Unit Profit: Rs. {formatNum(totalUnitProfit)}
+                        Total Unit Profit: {currencyPrefix()}{formatNum(totalUnitProfit)}
                       </Typography>
                       <Typography variant="body2" color="info.main" fontWeight={600}>
-                        Total Unit Cost: Rs. {formatNum(totalUnitCost)}
+                        Total Unit Cost: {currencyPrefix()}{formatNum(totalUnitCost)}
                       </Typography>
                     </Box>
                     <Box sx={{ display: 'flex', gap: 1, mt: 2, justifyContent: 'flex-end' }}>
@@ -504,18 +522,18 @@ const AdminProductList = () => {
                 </Select>
               </FormControl>
               <Box sx={{ display: 'flex', gap: 2 }}>
-                <TextField label="Carton Quantity" name="cartonQuantity" type="number" fullWidth margin="normal" value={form.cartonQuantity || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
-                <TextField label="Pieces Per Carton" name="piecesPerCarton" type="number" fullWidth margin="normal" value={form.piecesPerCarton || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
+                <TextField label="Carton Quantity" name="cartonQuantity" type="number" fullWidth margin="normal" inputProps={{ min: 0, step: 1 }} value={form.cartonQuantity ?? ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
+                <TextField label="Pieces Per Carton" name="piecesPerCarton" type="number" fullWidth margin="normal" inputProps={{ min: 0, step: 1 }} value={form.piecesPerCarton ?? ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
               </Box>
-              <TextField label="Lose Pieces" name="losePieces" type="number" fullWidth margin="normal" value={form.losePieces || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
-              <TextField label="Cost Per Piece" name="costPerPiece" type="number" fullWidth margin="normal" value={form.costPerPiece || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
-              <TextField label="Selling Per Piece" name="sellingPerPiece" type="number" fullWidth margin="normal" value={form.sellingPerPiece || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
+              <TextField label="Loose Pieces" name="losePieces" type="number" fullWidth margin="normal" inputProps={{ min: 0, step: 1 }} value={form.losePieces ?? ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
+              <TextField label="Cost Per Piece" name="costPerPiece" type="number" fullWidth margin="normal" inputProps={{ min: 0, step: 'any' }} value={form.costPerPiece ?? ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
+              <TextField label="Selling Per Piece" name="sellingPerPiece" type="number" fullWidth margin="normal" inputProps={{ min: 0, step: 'any' }} value={form.sellingPerPiece ?? ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: -0.5, mb: 1 }}>
                 Stock quantity or cost changes update the Inventory account. Selling price changes apply to future sales only.
               </Typography>
               <TextField
                 label="Warranty (months)"
-                name="warrantyMonths"
+                name="warrantyMonths" inputProps={{ min: 0, step: 1 }}
                 type="number"
                 fullWidth
                 margin="normal"
@@ -527,7 +545,7 @@ const AdminProductList = () => {
               />
               <TextField label="SKU / Barcode" name="SKU" fullWidth margin="normal" value={form.SKU || ''} onChange={handleChange} required variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
               <TextField label="Warehouse Address" name="warehouseAddress" fullWidth margin="normal" value={form.warehouseAddress || ''} onChange={handleChange} variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
-              <TextField label="Warranty Claimed Pieces" name="warrantyClaimedPieces" type="number" fullWidth margin="normal" value={form.warrantyClaimedPieces || ''} onChange={handleChange} helperText="When a vendor replacement is received, reduce this quantity to add the replacement stock and reverse the linked warranty expense." variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
+              <TextField label="Warranty Claimed Pieces" name="warrantyClaimedPieces" type="number" fullWidth margin="normal" inputProps={{ min: 0, step: 1 }} value={form.warrantyClaimedPieces ?? ''} onChange={handleChange} helperText="When a vendor replacement is received, reduce this quantity to add the replacement stock and reverse the linked warranty expense." variant="outlined" sx={{ '& .MuiOutlinedInput-root': { bgcolor: darkMode ? '#333' : 'white' } }} />
               <Button variant="outlined" component="label" fullWidth sx={{ mt: 1, borderRadius: 2 }}>
                 Change Product Image
                 <input type="file" accept="image/*" hidden onChange={handleImageChange} />

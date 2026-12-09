@@ -6,6 +6,56 @@ import CloseIcon from '@mui/icons-material/Close';
 import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
 import { useSearchParams } from 'react-router-dom';
+import { getBusinessHeaderHtml, currencyPrefix } from '../utils/businessProfile';
+import { toNumber, roundMoney, moneyEquals, startOfLocalDay, endOfLocalDay } from '../utils/money';
+
+// ── Refund money helpers (same logic as SellerRefunds) ──────────────────────
+// Date of a refund event (falls back to the sale date for old records without one).
+const refundDateOf = (refund, sale) => new Date(refund?.createdAt || refund?.date || refund?.refundedAt || sale?.createdAt);
+
+// Original invoice total: line totals after line discounts, minus the invoice-level discount.
+const saleOriginalTotal = (sale) => roundMoney(
+	(sale?.items || []).reduce((total, item) => total + toNumber(item.perPiecePrice) * toNumber(item.quantity) - toNumber(item.discount), 0)
+	- toNumber(sale?.discountAmount)
+);
+
+// Net price per piece actually charged for a product: line discount spread over the
+// line's pieces, then the invoice-level discount spread over the item subtotal.
+const saleUnitNetPrice = (sale, refundItem) => {
+	const key = String(refundItem.productId || '');
+	const lines = (sale?.items || []).filter(l => (key && String(l.productId || l._id || '') === key) || (!key && refundItem.SKU && l.SKU === refundItem.SKU));
+	const qty = lines.reduce((s, l) => s + toNumber(l.quantity), 0);
+	if (!qty) return toNumber(refundItem.perPiecePrice || refundItem.price);
+	const lineNet = lines.reduce((s, l) => s + toNumber(l.perPiecePrice) * toNumber(l.quantity) - toNumber(l.discount), 0);
+	const itemsNet = (sale.items || []).reduce((s, l) => s + toNumber(l.perPiecePrice) * toNumber(l.quantity) - toNumber(l.discount), 0);
+	const invoiceDiscountRatio = itemsNet > 0 ? Math.min(1, toNumber(sale.discountAmount) / itemsNet) : 0;
+	return Math.max(0, (lineNet / qty) * (1 - invoiceDiscountRatio));
+};
+
+// Per-line refund amounts. Uses the amount stored by the server when present; otherwise the
+// discounted unit price. When the refund has a stored total, lines are scaled to sum to it.
+const refundLineAmounts = (refund, sale) => {
+	const items = refund?.items || [];
+	const raw = items.map(item => {
+		const stored = item.refundAmount ?? item.lineRefundAmount ?? item.amount;
+		if (stored !== undefined && stored !== null) return roundMoney(stored);
+		return roundMoney(saleUnitNetPrice(sale, item) * toNumber(item.quantity));
+	});
+	if (refund?.totalRefundAmount === undefined || refund?.totalRefundAmount === null) return raw;
+	const total = roundMoney(refund.totalRefundAmount);
+	const rawSum = roundMoney(raw.reduce((s, v) => s + v, 0));
+	if (rawSum <= 0 || moneyEquals(rawSum, total)) return raw;
+	const scaled = raw.map(v => roundMoney(v * total / rawSum));
+	scaled[scaled.length - 1] = roundMoney(scaled[scaled.length - 1] + total - scaled.reduce((s, v) => s + v, 0));
+	return scaled;
+};
+
+// Total of one refund: the stored total when present (even 0), else the sum of its lines.
+const refundTotalOf = (refund, sale) => (
+	refund?.totalRefundAmount !== undefined && refund?.totalRefundAmount !== null
+		? roundMoney(refund.totalRefundAmount)
+		: roundMoney(refundLineAmounts(refund, sale).reduce((s, v) => s + v, 0))
+);
 
 const AdminRefunds = () => {
 	const { darkMode } = useDarkMode();
@@ -90,16 +140,20 @@ const AdminRefunds = () => {
 			});
 		}
 
-		// Apply date filter
-		if (startDate) {
-			const start = new Date(startDate);
-			start.setHours(0, 0, 0, 0);
-			filtered = filtered.filter(s => new Date(s.createdAt) >= start);
-		}
-		if (endDate) {
-			const end = new Date(endDate);
-			end.setHours(23, 59, 59, 999);
-			filtered = filtered.filter(s => new Date(s.createdAt) <= end);
+		// Apply date filter by REFUND date (local day bounds). Each sale keeps only the refunds
+		// made in the range, so per-row and report totals cover that period only.
+		if (startDate || endDate) {
+			const start = startDate ? startOfLocalDay(startDate) : null;
+			const end = endDate ? endOfLocalDay(endDate) : null;
+			filtered = filtered
+				.map(s => {
+					const refunds = (s.refunds || []).filter(r => {
+						const d = refundDateOf(r, s);
+						return (!start || d >= start) && (!end || d <= end);
+					});
+					return refunds.length ? { ...s, refunds, _sourceSale: s } : null;
+				})
+				.filter(Boolean);
 		}
 
 		setFilteredRefunds(filtered);
@@ -108,36 +162,25 @@ const AdminRefunds = () => {
 	useEffect(() => { setPage(0); }, [searchTerm, startDate, endDate]);
 
 	// Calculate total refund price for a sale (use stored totalRefundAmount when present)
-	const calculateTotalRefund = (sale) => {
-		return (sale.refunds || []).reduce((total, refund) => {
-			if (refund && (Number(refund.totalRefundAmount) || 0) > 0) return total + Number(refund.totalRefundAmount || 0);
-			return total + (refund.items || []).reduce((itemTotal, item) => {
-				const price = Number(item.perPiecePrice || item.price || 0);
-				const qty = Number(item.quantity || 0);
-				return itemTotal + (price * qty);
-			}, 0);
-		}, 0);
-	};
+	const calculateTotalRefund = (sale) => roundMoney(
+		(sale.refunds || []).reduce((total, refund) => total + refundTotalOf(refund, sale), 0)
+	);
 
-	// Calculate original invoice total
-	const calculateOriginalTotal = (sale) => {
-		return (sale.items || []).reduce((total, item) => {
-			return total + (item.perPiecePrice * item.quantity - (item.discount || 0));
-		}, 0);
-	};
+	// Calculate original invoice total (including the invoice-level discount)
+	const calculateOriginalTotal = (sale) => saleOriginalTotal(sale);
 
-	// Handle view refund dialog
+	// Handle view refund dialog (the invoice view/print shows every refund on the sale,
+	// not only those inside the date filter)
 	const handleViewRefund = (refund) => {
-		setSelectedRefund(refund);
+		setSelectedRefund(refund?._sourceSale || refund);
 		setViewDialogOpen(true);
 	};
 
 	// Print refund invoice
-	const handlePrintRefund = (sale) => {
+	const handlePrintRefund = (rowSale) => {
+		const sale = rowSale?._sourceSale || rowSale;
 		const totalRefund = calculateTotalRefund(sale);
-		const originalTotal = (sale.items || []).reduce((total, item) => {
-			return total + (item.perPiecePrice * item.quantity - (item.discount || 0));
-		}, 0);
+		const originalTotal = calculateOriginalTotal(sale);
 
 		const printContent = `
       <html>
@@ -310,11 +353,7 @@ const AdminRefunds = () => {
         </head>
         <body>
           <div class="header">
-            <h1>New Adil Electric Concern</h1>
-            <p>4-B, Jamiat Center, Shah Alam Market</p>
-            <p>Lahore, Pakistan</p>
-            <p>Phone: 0333-4263733 | Email: info@adilelectric.com</p>
-            <p>Website: e-roshni.com</p>
+            ${getBusinessHeaderHtml(sale)}
           </div>
 
           <div class="invoice-info">
@@ -336,10 +375,11 @@ const AdminRefunds = () => {
               </tr>
             </thead>
             <tbody>
-              ${(sale.refunds || []).map((refund, refIdx) =>
-			refund.items.map((item, itemIdx) => {
+              ${(sale.refunds || []).map((refund, refIdx) => {
+			const lineAmounts = refundLineAmounts(refund, sale);
+			return (refund.items || []).map((item, itemIdx) => {
 				const itemPrice = Number(item.perPiecePrice || item.price || 0);
-				const itemTotal = itemPrice * (Number(item.quantity || 0));
+				const itemTotal = lineAmounts[itemIdx];
 				return `
                     <tr>
                       <td>${refIdx * 10 + itemIdx + 1}</td>
@@ -350,22 +390,22 @@ const AdminRefunds = () => {
                       <td class="text-right" style="font-size: 7px;">${refund.reason || '-'}</td>
                     </tr>
                   `;
-			}).join('')
-		).join('')}
+			}).join('');
+		}).join('')}
               
               <tr class="total-row">
                 <td colspan="4">Original Total</td>
-                <td class="text-right total-amount">Rs.${Number(originalTotal).toLocaleString()}</td>
+                <td class="text-right total-amount">${currencyPrefix()}${Number(originalTotal).toLocaleString()}</td>
                 <td></td>
               </tr>
               <tr class="total-row">
                 <td colspan="4">Total Refund</td>
-                <td class="text-right total-amount" style="color: #d32f2f;">Rs.${Number(totalRefund).toLocaleString()}</td>
+                <td class="text-right total-amount" style="color: #d32f2f;">${currencyPrefix()}${Number(totalRefund).toLocaleString()}</td>
                 <td></td>
               </tr>
               <tr class="total-row">
                 <td colspan="4">Final Total</td>
-                <td class="text-right total-amount">Rs.${Number(originalTotal - totalRefund).toLocaleString()}</td>
+                <td class="text-right total-amount">${currencyPrefix()}${roundMoney(originalTotal - totalRefund).toLocaleString()}</td>
                 <td></td>
               </tr>
             </tbody>
@@ -409,7 +449,7 @@ const AdminRefunds = () => {
 					<td style="padding:10px;border-bottom:1px solid #ddd;">${s.cashierName || '-'}</td>
 					<td style="padding:10px;border-bottom:1px solid #ddd;">${s.customerName || '-'}</td>
 					<td style="padding:10px;border-bottom:1px solid #ddd;font-size:11px;">${refundedItems || '-'}</td>
-					<td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;color:#d32f2f;">Rs. ${totalRefund.toLocaleString()}</td>
+					<td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;color:#d32f2f;">${currencyPrefix()}${totalRefund.toLocaleString()}</td>
 				</tr>
 			`;
 		}).join('');
@@ -453,7 +493,7 @@ const AdminRefunds = () => {
 
 					<div class="info-section">
 						<p><strong>Date Range:</strong> ${dateRange}</p>
-						<p><strong>Total Refunds:</strong> ${filteredRefunds.length}</p>
+						<p><strong>Invoices with refunds:</strong> ${filteredRefunds.length} | <strong>Refunds:</strong> ${filteredRefunds.reduce((n, s) => n + (s.refunds || []).length, 0)}</p>
 					</div>
 
 					<h2>Refund Details</h2>
@@ -474,7 +514,7 @@ const AdminRefunds = () => {
 							${refundsHTML}
 							<tr class="total-row">
 								<td colspan="7" style="text-align:right;padding:12px;">TOTAL REFUNDS</td>
-								<td style="text-align:right;padding:12px;">Rs. ${filteredRefunds.reduce((sum, s) => sum + calculateTotalRefund(s), 0).toLocaleString()}</td>
+								<td style="text-align:right;padding:12px;">${currencyPrefix()}${filteredRefunds.reduce((sum, s) => sum + calculateTotalRefund(s), 0).toLocaleString()}</td>
 							</tr>
 						</tbody>
 					</table>
@@ -756,7 +796,7 @@ const AdminRefunds = () => {
 											<TableCell sx={cellSx}>{s.cashierName || '-'}</TableCell>
 											<TableCell sx={cellSx}>{s.customerName || '-'}</TableCell>
 											<TableCell sx={cellSx}>{(s.refunds || []).map(r => r.items.map(i => `${i.productName} x${i.quantity}`).join(', ')).join(' | ')}</TableCell>
-											<TableCell sx={{ ...cellSx, fontWeight: 'bold', color: '#d32f2f' }}>Rs. {calculateTotalRefund(s).toFixed(2)}</TableCell>
+											<TableCell sx={{ ...cellSx, fontWeight: 'bold', color: '#d32f2f' }}>{currencyPrefix()}{calculateTotalRefund(s).toFixed(2)}</TableCell>
 											<TableCell>
 												<Box sx={{ display: 'flex', gap: 1 }}>
 													<Button
@@ -836,7 +876,7 @@ const AdminRefunds = () => {
 									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Cashier:</strong> {selectedRefund.cashierName || '-'}</Typography>
 									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Customer Name:</strong> {selectedRefund.customerName || '-'}</Typography>
 									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Date:</strong> {new Date(selectedRefund.createdAt).toLocaleString()}</Typography>
-									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Original Total:</strong> Rs. {calculateOriginalTotal(selectedRefund).toFixed(2)}</Typography>
+									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Original Total:</strong> {currencyPrefix()}{calculateOriginalTotal(selectedRefund).toFixed(2)}</Typography>
 								</Box>
 
 								<Typography variant="h6" sx={{ mt: 3, mb: 2, color: darkMode ? '#fff' : 'inherit' }}>Refunded Items:</Typography>
@@ -852,13 +892,13 @@ const AdminRefunds = () => {
 															<strong>{item.productName}</strong> × {qty}
 														</Typography>
 														<Typography variant="body2" sx={{ color: darkMode ? '#aaa' : 'textSecondary' }}>
-															Price: Rs. {price.toFixed(2)} | Total: Rs. {(price * qty).toFixed(2)}
+															Price: {currencyPrefix()}{price.toFixed(2)} | Total: {currencyPrefix()}{toNumber(refundLineAmounts(refund, selectedRefund)[itemIdx]).toFixed(2)}
 														</Typography>
 													</Box>
 												);
 											})}
 											{refund.totalRefundAmount !== undefined && (
-												<Typography variant="body2" sx={{ mt: 1, color: darkMode ? '#fff' : 'inherit' }}><strong>Refund Total:</strong> Rs. {Number(refund.totalRefundAmount).toFixed(2)}</Typography>
+												<Typography variant="body2" sx={{ mt: 1, color: darkMode ? '#fff' : 'inherit' }}><strong>Refund Total:</strong> {currencyPrefix()}{Number(refund.totalRefundAmount).toFixed(2)}</Typography>
 											)}
 											{refund.reason && (
 												<Typography variant="body2" sx={{ mt: 1, pt: 1, borderTop: `1px solid ${darkMode ? '#333' : '#ddd'}`, color: darkMode ? '#fff' : 'inherit' }}>
@@ -871,10 +911,10 @@ const AdminRefunds = () => {
 
 								<Box sx={{ mt: 3, p: 2, bgcolor: darkMode ? 'rgba(211, 47, 47, 0.1)' : '#fff3e0', borderRadius: 1 }}>
 									<Typography variant="h6" sx={{ color: darkMode ? '#fff' : 'inherit' }}>
-										Total Refund: <span style={{ color: darkMode ? '#ef5350' : '#d32f2f' }}>Rs. {calculateTotalRefund(selectedRefund).toFixed(2)}</span>
+										Total Refund: <span style={{ color: darkMode ? '#ef5350' : '#d32f2f' }}>{currencyPrefix()}{calculateTotalRefund(selectedRefund).toFixed(2)}</span>
 									</Typography>
 									<Typography variant="body2" sx={{ mt: 1, color: darkMode ? '#fff' : 'inherit' }}>
-										Final Total: Rs. {(calculateOriginalTotal(selectedRefund) - calculateTotalRefund(selectedRefund)).toFixed(2)}
+										Final Total: {currencyPrefix()}{(calculateOriginalTotal(selectedRefund) - calculateTotalRefund(selectedRefund)).toFixed(2)}
 									</Typography>
 								</Box>
 							</Box>

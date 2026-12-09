@@ -15,6 +15,7 @@ import {
   Container
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
+import { currencyPrefix } from '../utils/businessProfile';
 
 const SellerProductList = () => {
   const dispatch = useDispatch();
@@ -98,7 +99,11 @@ const SellerProductList = () => {
           // Prefer backend-maintained total pieces when available (accounts for receipts/sales),
           // otherwise derive from cartons and loose pieces
           const derivedTotalPieces = (cartonQuantity * piecesPerCarton) + losePieces;
-          const totalPieces = Number(product.totalPieces) || derivedTotalPieces;
+          // Use backend totalPieces whenever it is a real number (0 included).
+          const backendTotal = product.totalPieces;
+          const totalPieces = backendTotal !== undefined && backendTotal !== null && backendTotal !== '' && Number.isFinite(Number(backendTotal))
+            ? Number(backendTotal)
+            : derivedTotalPieces;
           // Normalize displayed cartons/loose from total pieces to reflect decrements accurately
           const displayCartons = piecesPerCarton > 0 ? Math.floor(totalPieces / piecesPerCarton) : cartonQuantity;
           const displayLosePieces = piecesPerCarton > 0 ? (totalPieces % piecesPerCarton) : losePieces;
@@ -159,7 +164,7 @@ const SellerProductList = () => {
                       <strong>Warranty:</strong>{' '}
                       {Number(product.warrantyMonths || 0) > 0
                         ? (Number(product.warrantyMonths) >= 12
-                            ? `${(Number(product.warrantyMonths) / 12).toFixed(1).replace(/\\.0$/, '')} Year(s)`
+                            ? `${(Number(product.warrantyMonths) / 12).toFixed(1).replace(/\.0$/, '')} Year(s)`
                             : `${Number(product.warrantyMonths)} Month(s)`)
                         : 'No Warranty'}
                     </Typography>
@@ -175,10 +180,10 @@ const SellerProductList = () => {
                       <strong>Pieces Per Carton:</strong> {piecesPerCarton}
                     </Typography>
                     <Typography variant="body2" sx={{ mb: 1, fontSize: '0.9rem' }}>
-                      <strong>Lose Pieces:</strong> {displayLosePieces}
+                      <strong>Loose Pieces:</strong> {displayLosePieces}
                     </Typography>
                     <Typography variant="body2" sx={{ mb: 1, fontSize: '0.9rem', color: 'success.main', fontWeight: 500 }}>
-                      <strong>Selling Per Piece:</strong> Rs. {sellingPerPiece}
+                      <strong>Selling Per Piece:</strong> {currencyPrefix()}{sellingPerPiece}
                     </Typography>
                   </Box>
                   
@@ -189,7 +194,7 @@ const SellerProductList = () => {
                       <strong>Total Pieces:</strong> {totalPieces}
                     </Typography>
                     <Typography variant="body2" color="info.main" sx={{ fontSize: '0.9rem' }}>
-                      <strong>Stock:</strong> (Cart: {displayCartons}, Lose: {displayLosePieces})
+                      <strong>Stock:</strong> (Cartons: {displayCartons}, Loose: {displayLosePieces})
                     </Typography>
                     {Number(product.warrantyClaimedPieces || 0) > 0 && (
                       <Typography variant="body2" color="warning.main" sx={{ fontSize: '0.9rem', mt: 0.5 }}>

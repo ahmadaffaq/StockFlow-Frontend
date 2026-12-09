@@ -37,6 +37,7 @@ import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import * as XLSX from 'xlsx';
 import API from '../api/api';
+import { currencyPrefix } from '../utils/businessProfile';
 import { useDarkMode } from '../context/DarkModeContext';
 
 const defaultCategories = [
@@ -377,7 +378,7 @@ const AddProduct = ({ onCategoryAdded }) => {
             vendor,
             color: String(getValue(rows[index], 'color')).trim(),
             costPerPiece,
-            costPerCarton: cartonQuantity * piecesPerCarton * costPerPiece,
+            costPerCarton: piecesPerCarton * costPerPiece,
             sellingPerPiece,
             sellingPerCarton: piecesPerCarton * sellingPerPiece,
             cartonQuantity,
@@ -390,7 +391,7 @@ const AddProduct = ({ onCategoryAdded }) => {
             totalUnitCost: costPerPiece * totalPieces,
             SKU,
             image,
-            warrantyMonths: numberValue(getValue(rows[index], 'warrantyMonths'), 'warrantyMonths', rowNumber, 12) || 12,
+            warrantyMonths: numberValue(getValue(rows[index], 'warrantyMonths'), 'warrantyMonths', rowNumber, 12),
             warehouseAddress: String(getValue(rows[index], 'warehouseAddress')).trim(),
           });
           addedCount += 1;
@@ -429,7 +430,7 @@ const AddProduct = ({ onCategoryAdded }) => {
       const totalPieces = (cartonQty * piecesPerCarton) + losePieces;
       const stockQuantity = cartonQty + (losePieces > 0 ? 1 : 0);
       const costPerPiece = Number(form.costPerPiece) || 0;
-      const costPerCarton = (cartonQty * piecesPerCarton * costPerPiece) || 0;
+      const costPerCarton = (piecesPerCarton * costPerPiece) || 0; // cost of ONE carton
       const sellingPerPiece = Number(form.sellingPerPiece) || 0;
       const sellingPerCarton = (piecesPerCarton * sellingPerPiece) || 0;
       const perPieceProfit = sellingPerPiece - costPerPiece;
@@ -461,7 +462,7 @@ const AddProduct = ({ onCategoryAdded }) => {
           totalUnitCost,
           SKU: skuValue,
           image: form.image,
-          warrantyMonths: Number(form.warrantyMonths) || 12,
+          warrantyMonths: String(form.warrantyMonths ?? '').trim() === '' ? 12 : (Number(form.warrantyMonths) || 0),
           warehouseAddress: form.warehouseAddress,
         },
       );
@@ -841,11 +842,11 @@ const AddProduct = ({ onCategoryAdded }) => {
                             variant="outlined"
                             InputProps={{
                               startAdornment: (
-                                <InputAdornment position="start">Rs
+                                <InputAdornment position="start">{currencyPrefix().trim()}
                                 </InputAdornment>
                               )
                             }}
-                            inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
+                            inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
                             sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
                           />
                         </Grid>
@@ -861,11 +862,11 @@ const AddProduct = ({ onCategoryAdded }) => {
                             variant="outlined"
                             InputProps={{
                               startAdornment: (
-                                <InputAdornment position="start">Rs
+                                <InputAdornment position="start">{currencyPrefix().trim()}
                                 </InputAdornment>
                               )
                             }}
-                            inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
+                            inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
                             sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
                           />
                         </Grid>
@@ -899,7 +900,7 @@ const AddProduct = ({ onCategoryAdded }) => {
                         </Grid>
                         <Grid item xs={12} md={4}>
                           <TextField
-                            label="Lose Pieces"
+                            label="Loose Pieces"
                             name="losePieces"
                             type="number"
                             fullWidth

@@ -12,7 +12,8 @@ import {
   Alert,
   CircularProgress,
   Container,
-  Stack
+  Stack,
+  Toolbar
 } from '@mui/material';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
@@ -63,6 +64,7 @@ const Login = () => {
   return (
     <>
       <Header darkMode={darkMode} setDarkMode={setDarkMode} user={null} handleLogout={() => {}} />
+      <Toolbar />
       <Box
         sx={{
           display: 'flex',
@@ -318,7 +320,7 @@ const Login = () => {
                 color: darkMode ? 'rgba(255, 255, 255, 0.5)' : 'rgba(0, 0, 0, 0.5)',
               }}
             >
-              © 2026 Inventory Management System. All rights reserved.
+              © {new Date().getFullYear()} StockFlow. All rights reserved.
             </Typography>
           </Paper>
         </Container>

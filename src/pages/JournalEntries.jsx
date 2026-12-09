@@ -8,6 +8,7 @@ import { useDarkMode } from '../context/DarkModeContext';
 import API from '../api/api';
 import SearchIcon from '@mui/icons-material/Search';
 import BookIcon from '@mui/icons-material/Book';
+import { currencyPrefix } from '../utils/businessProfile';
 
 const formatReference = (entry) => {
   if (entry?.reference) return String(entry.reference);
@@ -18,6 +19,8 @@ const formatReference = (entry) => {
   if (id) return `#${id.slice(-6)}`;
   return '-';
 };
+
+const JOURNAL_LIMIT = 500;
 
 const JournalEntries = () => {
   const { darkMode } = useDarkMode();
@@ -32,7 +35,7 @@ const JournalEntries = () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await API.get('/accounting/journal?limit=500');
+      const res = await API.get(`/accounting/journal?limit=${JOURNAL_LIMIT}`);
       setEntries(Array.isArray(res.data) ? res.data : []);
     } catch (e) {
       setError(e.response?.data?.message || 'Failed to fetch journal entries. Confirm the accounting API is available.');
@@ -81,6 +84,12 @@ const JournalEntries = () => {
         />
       </Paper>
 
+      {!loading && !error && entries.length >= JOURNAL_LIMIT && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          Only {JOURNAL_LIMIT} journal lines were loaded. Older entries may be hidden, and search and date filters only cover the lines loaded here.
+        </Alert>
+      )}
+
       <Paper elevation={2} sx={{ borderRadius: 2, overflow: 'hidden' }}>
         {loading ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', p: 10 }}><CircularProgress /></Box>
@@ -107,10 +116,10 @@ const JournalEntries = () => {
                     <TableCell>{entry.description}</TableCell>
                     <TableCell>{entry.accountName || entry.accountId?.name}</TableCell>
                     <TableCell align="right" sx={{ color: entry.type === 'Debit' ? 'error.main' : 'inherit', fontWeight: entry.type === 'Debit' ? 600 : 400 }}>
-                      {entry.type === 'Debit' ? `Rs. ${(Number(entry.amount) || 0).toLocaleString()}` : '-'}
+                      {entry.type === 'Debit' ? `${currencyPrefix()}${(Number(entry.amount) || 0).toLocaleString()}` : '-'}
                     </TableCell>
                     <TableCell align="right" sx={{ color: entry.type === 'Credit' ? 'success.main' : 'inherit', fontWeight: entry.type === 'Credit' ? 600 : 400 }}>
-                      {entry.type === 'Credit' ? `Rs. ${(Number(entry.amount) || 0).toLocaleString()}` : '-'}
+                      {entry.type === 'Credit' ? `${currencyPrefix()}${(Number(entry.amount) || 0).toLocaleString()}` : '-'}
                     </TableCell>
                   </TableRow>
                 )) : (

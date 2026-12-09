@@ -12,6 +12,8 @@ import VisibilityIcon from '@mui/icons-material/Visibility';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import MoneyOffIcon from '@mui/icons-material/MoneyOff';
+import { toNumber, roundMoney, saleNetAmount, salePaidAmount, saleDueAmount } from '../utils/money';
+import { currencyPrefix } from '../utils/businessProfile';
 
 const OutstandingBalances = () => {
   const authUser = useSelector((state) => state.auth.user);
@@ -73,10 +75,12 @@ const OutstandingBalances = () => {
       const oldestUnpaidMap = {};
       allSales.forEach(s => {
         const status = (s.paymentStatus || '').toLowerCase();
-        const isUnpaid = status !== 'paid' && status !== 'clear';
+        // Only invoices with money still owing; age from the due date when present.
+        const isUnpaid = status !== 'paid' && status !== 'clear' && saleDueAmount(s) > 0;
         if (isUnpaid) {
           const custId = String(s.customerId?._id || s.customerId || s.customerName);
-          const invoiceDate = new Date(s.date || s.createdAt);
+          const invoiceDate = new Date(s.dueDate ?? s.date ?? s.createdAt);
+          if (Number.isNaN(invoiceDate.getTime())) return;
           if (!oldestUnpaidMap[custId] || invoiceDate < oldestUnpaidMap[custId]) {
             oldestUnpaidMap[custId] = invoiceDate;
           }
@@ -93,9 +97,9 @@ const OutstandingBalances = () => {
           _id: c._id,
           name: c.name,
           contact: c.contact || '',
-          totalPurchases: Number(c.totalPurchases || 0),
-          totalPaid: Number(c.totalPaid || 0),
-          remainingBalance: Number(c.currentBalance ?? c.remainingBalance ?? c.previousDue ?? 0),
+          totalPurchases: toNumber(c.totalPurchases),
+          totalPaid: toNumber(c.totalPaid),
+          remainingBalance: toNumber(c.currentBalance ?? c.remainingBalance ?? c.previousDue ?? 0),
           isFormal: true
         };
       });
@@ -132,12 +136,12 @@ const OutstandingBalances = () => {
 
         if (map[key].isFormal) return;
 
-        const net = Number(s.netAmount || s.totalAmount || 0);
-        const paid = Number(s.paidAmount || s.cashAmount || 0);
+        const net = saleNetAmount(s);
+        const paid = salePaidAmount(s);
 
-        map[key].totalPurchases += net;
-        map[key].totalPaid += paid;
-        map[key].remainingBalance += (net - paid);
+        map[key].totalPurchases = roundMoney(map[key].totalPurchases + net);
+        map[key].totalPaid = roundMoney(map[key].totalPaid + paid);
+        map[key].remainingBalance = roundMoney(map[key].remainingBalance + (net - paid));
       });
 
       // Filter to only keep customers with positive outstanding balance
@@ -149,7 +153,7 @@ const OutstandingBalances = () => {
         let daysOverdue = 0;
         if (oldestDate) {
           const timeDiff = today - oldestDate;
-          daysOverdue = Math.max(0, Math.ceil(timeDiff / (1000 * 60 * 60 * 24)));
+          daysOverdue = Math.max(0, Math.floor(timeDiff / (1000 * 60 * 60 * 24)));
         }
         return {
           ...c,
@@ -319,19 +323,19 @@ const OutstandingBalances = () => {
         <Grid item xs={12} sm={4}>
           <Paper elevation={3} sx={{ p: 3, borderRadius: 2, bgcolor: darkMode ? '#b71c1c' : '#ffebee', borderLeft: '6px solid red' }}>
             <Typography variant="subtitle2" gutterBottom>Total Amount Receivable</Typography>
-            <Typography variant="h4" sx={{ fontWeight: 800 }}>Rs. {totalOutstanding.toLocaleString()}</Typography>
+            <Typography variant="h4" sx={{ fontWeight: 800, whiteSpace: 'nowrap', fontSize: { xs: '1.6rem', md: '2rem' } }}>{loading ? '—' : `${currencyPrefix()}${totalOutstanding.toLocaleString()}`}</Typography>
           </Paper>
         </Grid>
         <Grid item xs={12} sm={4}>
           <Paper elevation={3} sx={{ p: 3, borderRadius: 2, bgcolor: darkMode ? '#333' : '#fff' }}>
             <Typography variant="subtitle2" gutterBottom>Outstanding Accounts</Typography>
-            <Typography variant="h4" sx={{ fontWeight: 800 }}>{data.length}</Typography>
+            <Typography variant="h4" sx={{ fontWeight: 800, whiteSpace: 'nowrap', fontSize: { xs: '1.6rem', md: '2rem' } }}>{loading ? '—' : data.length}</Typography>
           </Paper>
         </Grid>
         <Grid item xs={12} sm={4}>
           <Paper elevation={3} sx={{ p: 3, borderRadius: 2, bgcolor: darkMode ? '#0288d1' : '#e1f5fe', borderLeft: '6px solid #0288d1' }}>
             <Typography variant="subtitle2" gutterBottom>Average Balance Due</Typography>
-            <Typography variant="h4" sx={{ fontWeight: 800 }}>Rs. {Math.round(averageBalanceDue).toLocaleString()}</Typography>
+            <Typography variant="h4" sx={{ fontWeight: 800, whiteSpace: 'nowrap', fontSize: { xs: '1.6rem', md: '2rem' } }}>{loading ? '—' : `${currencyPrefix()}${Math.round(averageBalanceDue).toLocaleString()}`}</Typography>
           </Paper>
         </Grid>
       </Grid>
@@ -406,10 +410,10 @@ const OutstandingBalances = () => {
                     <TableRow key={customer._id} hover>
                       <TableCell sx={{ fontWeight: 600 }}>{customer.name}</TableCell>
                       <TableCell>{customer.contact || '-'}</TableCell>
-                      <TableCell align="right">Rs. {(customer.totalPurchases || 0).toLocaleString()}</TableCell>
-                      <TableCell align="right">Rs. {(customer.totalPaid || 0).toLocaleString()}</TableCell>
+                      <TableCell align="right">{currencyPrefix()}{(customer.totalPurchases || 0).toLocaleString()}</TableCell>
+                      <TableCell align="right">{currencyPrefix()}{(customer.totalPaid || 0).toLocaleString()}</TableCell>
                       <TableCell align="right" sx={{ fontWeight: 700, color: 'error.main' }}>
-                        Rs. {(customer.remainingBalance || 0).toLocaleString()}
+                        {currencyPrefix()}{(customer.remainingBalance || 0).toLocaleString()}
                       </TableCell>
                       <TableCell align="right" sx={{ fontWeight: 600 }}>
                         {customer.daysOverdue || 0} {customer.daysOverdue === 1 ? 'day' : 'days'}
@@ -447,9 +451,9 @@ const OutstandingBalances = () => {
             This records an uncollectible receivable as <strong>Bad Debt Expense</strong>. It will reduce this customer's balance and Accounts Receivable. Inventory and the original sale remain unchanged.
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Customer: {writeOffTarget?.name} · Current balance: Rs. {(Number(writeOffTarget?.remainingBalance) || 0).toLocaleString()}
+            Customer: {writeOffTarget?.name} · Current balance: {currencyPrefix()}{(Number(writeOffTarget?.remainingBalance) || 0).toLocaleString()}
           </Typography>
-          <TextField label="Amount to write off (Rs.)" type="number" value={writeOffAmount} onChange={event => setWriteOffAmount(event.target.value)} inputProps={{ min: 0.01, max: writeOffTarget?.remainingBalance, step: '0.01' }} required fullWidth sx={{ mb: 2 }} />
+          <TextField label={`Amount to write off (${currencyPrefix().trim()})`} type="number" value={writeOffAmount} onChange={event => setWriteOffAmount(event.target.value)} inputProps={{ min: 0.01, max: writeOffTarget?.remainingBalance, step: '0.01' }} required fullWidth sx={{ mb: 2 }} />
           <TextField label="Reason / collection notes" value={writeOffReason} onChange={event => setWriteOffReason(event.target.value)} inputProps={{ maxLength: 500 }} multiline minRows={3} required fullWidth />
         </DialogContent>
         <DialogActions>
@@ -464,7 +468,7 @@ const OutstandingBalances = () => {
         <DialogContent dividers>
           {registerError && <Alert severity="error" sx={{ mb: 2 }}>{registerError}</Alert>}
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            This creates a customer ledger using the existing sales balance of Rs. {(Number(registerTarget?.remainingBalance) || 0).toLocaleString()}.
+            This creates a customer ledger using the existing sales balance of {currencyPrefix()}{(Number(registerTarget?.remainingBalance) || 0).toLocaleString()}.
           </Typography>
           <TextField label="Customer name" value={registerTarget?.name || ''} fullWidth disabled sx={{ mb: 2 }} />
           <TextField label="Contact number" value={registerContact} onChange={event => setRegisterContact(event.target.value)} required fullWidth />

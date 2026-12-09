@@ -27,8 +27,10 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import CloseIcon from '@mui/icons-material/Close';
 
 import API from '../api/api';
+import { toNumber, roundMoney, localDateKey } from '../utils/money';
 import { useDarkMode } from '../context/DarkModeContext';
 import { fetchProducts } from '../redux/productsSlice';
+import { currencyPrefix } from '../utils/businessProfile';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -61,7 +63,7 @@ const EMPTY_ITEM = {
 
 const INITIAL_FORM = {
   poNumber: '',
-  poDate: new Date().toISOString().slice(0, 10),
+  poDate: localDateKey(),
   dueDate: '',
   expectedDeliveryDate: '',
   orderStatus: 'Pending',
@@ -129,10 +131,39 @@ const generatePONumber = () => `PO-${Date.now()}`;
 
 const calculateDueDate = (paymentTerms, poDate) => {
   if (!poDate || !['Net 30', 'Net 60'].includes(paymentTerms)) return '';
-  const date = new Date(poDate);
-  date.setDate(date.getDate() + (paymentTerms === 'Net 30' ? 30 : 60));
+  // Work purely in UTC so DST/timezone offsets cannot shift the day.
+  const date = new Date(`${String(poDate).slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return '';
+  date.setUTCDate(date.getUTCDate() + (paymentTerms === 'Net 30' ? 30 : 60));
   return date.toISOString().split('T')[0];
 };
+
+// Canonical PO payment terms (shared with vendor forms). Legacy vendor terms are
+// mapped onto these; unknown terms are not auto-selected.
+const LEGACY_PAYMENT_TERMS_MAP = {
+  Advance: 'Advance Payment',
+  'Cash on Delivery': 'Cash Payment',
+  Credit: 'Partial Payment',
+};
+const PO_PAYMENT_TERMS = ['Net 30', 'Net 60', 'COD', 'Advance Payment', 'Partial Payment', 'Cash Payment'];
+const mapVendorPaymentTerms = (term) => {
+  if (!term) return '';
+  if (PO_PAYMENT_TERMS.includes(term)) return term;
+  return LEGACY_PAYMENT_TERMS_MAP[term] || '';
+};
+
+// Payment fields that belong to each payment term; others are cleared on change.
+const PAYMENT_FIELDS_BY_TERMS = {
+  'Advance Payment': ['advanceAmount', 'advancePaymentDateTime', 'finalPayment', 'finalPaymentDateTime'],
+  'Partial Payment': ['initialPayment', 'initialPaymentDateTime', 'finalPayment', 'finalPaymentDateTime'],
+  'Cash Payment': ['cashPaid', 'cashPaymentDateTime'],
+};
+const ALL_PAYMENT_FIELDS = [
+  'advanceAmount', 'advancePaymentDateTime', 'initialPayment', 'initialPaymentDateTime',
+  'finalPayment', 'finalPaymentDateTime', 'cashPaid', 'cashPaymentDateTime',
+];
+
+const NUMBER_INPUT_SX = { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } };
 
 const normalizeDateTime = (v) => {
   if (!v) return '';
@@ -298,7 +329,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
       const totalPieces = 0;
       const stockQuantity = 0;
       const costPerPiece = Number(productForm.costPerPiece) || 0;
-      const costPerCarton = 0;
+      const costPerCarton = piecesPerCarton * costPerPiece || 0;
       const sellingPerPiece = Number(productForm.sellingPerPiece) || 0;
       const sellingPerCarton = piecesPerCarton * sellingPerPiece || 0;
       const perPieceProfit = sellingPerPiece - costPerPiece;
@@ -329,7 +360,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
           totalUnitCost,
           SKU: skuValue,
           image: productForm.image,
-          warrantyMonths: Number(productForm.warrantyMonths) || 12,
+          warrantyMonths: String(productForm.warrantyMonths ?? '').trim() === '' ? 12 : toNumber(productForm.warrantyMonths),
           warehouseAddress: productForm.warehouseAddress,
         },
         {  }
@@ -594,7 +625,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
                       </Typography>
                     </Box>
                     <Alert severity="info" sx={{ mb: 2, borderRadius: 2, py: 0.5 }}>
-                      Product will be saved with <strong>zero stock</strong>. Carton Qty &amp; Lose Pieces are entered in the Items section below — stock updates automatically when order status is set to <strong>Received</strong>.
+                      Product will be saved with <strong>zero stock</strong>. Carton Qty &amp; Loose Pieces are entered in the Items section below — stock updates automatically when order status is set to <strong>Received</strong>.
                     </Alert>
                     <Grid container spacing={2}>
                       <Grid item xs={12} md={4}>
@@ -607,8 +638,8 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
                           onChange={handleChange}
                           required
                           variant="outlined"
-                          InputProps={{ startAdornment: <InputAdornment position="start">Rs</InputAdornment> }}
-                          inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
+                          InputProps={{ startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment> }}
+                          inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
                           sx={fieldSx}
                         />
                       </Grid>
@@ -622,8 +653,8 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
                           onChange={handleChange}
                           required
                           variant="outlined"
-                          InputProps={{ startAdornment: <InputAdornment position="start">Rs</InputAdornment> }}
-                          inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
+                          InputProps={{ startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment> }}
+                          inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
                           sx={fieldSx}
                         />
                       </Grid>
@@ -881,8 +912,11 @@ const AdminPurchaseOrder = () => {
       discountTotal += Number(item.discount) || 0;
     });
     const shipping = Number(form.shippingCharges) || 0;
-    const grandTotal = subtotal + taxTotal - discountTotal + shipping;
-    return { subtotal, taxTotal, discountTotal, grandTotal, shipping };
+    subtotal = roundMoney(subtotal);
+    taxTotal = roundMoney(taxTotal);
+    discountTotal = roundMoney(discountTotal);
+    const grandTotal = roundMoney(subtotal + taxTotal - discountTotal + shipping);
+    return { subtotal, taxTotal, discountTotal, grandTotal, shipping: roundMoney(shipping) };
   };
 
   const getPaidAmount = () => {
@@ -892,11 +926,19 @@ const AdminPurchaseOrder = () => {
     return 0;
   };
 
-  const getTotalPaidAmount = () => getPaidAmount() + (Number(form.finalPayment) || 0);
+  const getTotalPaidAmount = () => roundMoney(getPaidAmount() + (Number(form.finalPayment) || 0));
 
   const getRemainingPayment = () => {
     const { grandTotal } = calculateTotals();
-    return Math.max(grandTotal - getTotalPaidAmount(), 0);
+    return Math.max(roundMoney(grandTotal - getTotalPaidAmount()), 0);
+  };
+
+  // Same derivation as the Purchase Report edit flow.
+  const derivePaymentStatus = () => {
+    const totalPaid = getTotalPaidAmount();
+    if (totalPaid === 0) return 'Unpaid';
+    if (getRemainingPayment() <= 0) return 'Paid';
+    return 'Partially Paid';
   };
 
   const getPOStatus = () => {
@@ -912,7 +954,7 @@ const AdminPurchaseOrder = () => {
     return getTotalPaidAmount() < grandTotal;
   };
 
-  const getPaymentOverage = () => Math.max(getTotalPaidAmount() - calculateTotals().grandTotal, 0);
+  const getPaymentOverage = () => Math.max(roundMoney(getTotalPaidAmount() - calculateTotals().grandTotal), 0);
   const remainingPaymentSx = {
     '& .MuiOutlinedInput-root': {
       color: arePaymentsInsufficient() ? 'error.main' : 'text.primary',
@@ -948,6 +990,14 @@ const AdminPurchaseOrder = () => {
 
     if (name === 'paymentTerms' || name === 'poDate') {
       const newForm = { ...form, [name]: value };
+      if (name === 'paymentTerms') {
+        // Clear payment amounts that do not belong to the new terms so stale
+        // values are neither counted nor saved.
+        const keep = PAYMENT_FIELDS_BY_TERMS[value] || [];
+        ALL_PAYMENT_FIELDS.forEach((field) => {
+          if (!keep.includes(field)) newForm[field] = '';
+        });
+      }
       newForm.dueDate = calculateDueDate(
         name === 'paymentTerms' ? value : form.paymentTerms,
         name === 'poDate' ? value : form.poDate
@@ -968,7 +1018,9 @@ const AdminPurchaseOrder = () => {
           vendorPhone: selectedVendor.phone || '',
           vendorEmail: selectedVendor.email || '',
           poNumber: generatePONumber(),
-          paymentTerms: selectedVendor.paymentTerms || '',
+          paymentTerms: mapVendorPaymentTerms(selectedVendor.paymentTerms),
+          ...Object.fromEntries(ALL_PAYMENT_FIELDS.map((field) => [field, ''])),
+          dueDate: calculateDueDate(mapVendorPaymentTerms(selectedVendor.paymentTerms), form.poDate),
           paymentMethod: selectedVendor.paymentMethod || '',
           items: [{ ...EMPTY_ITEM }],
         });
@@ -997,12 +1049,14 @@ const AdminPurchaseOrder = () => {
     // Recalculate quantityOrdered and unitPrice whenever relevant fields change
     if (['cartonQuantity', 'losePieces', 'piecesPerCarton', 'perPiecePrice', 'itemCode'].includes(name)) {
       const cartons = Number(items[idx].cartonQuantity) || 0;
-      const piecesPerCarton = Number(items[idx].piecesPerCarton) || 1;
+      // No silent 1-piece-per-carton fallback; submit validation requires
+      // Pcs/Carton when cartons are entered.
+      const piecesPerCarton = Number(items[idx].piecesPerCarton) || 0;
       const loose = Number(items[idx].losePieces) || 0;
       const qty = cartons * piecesPerCarton + loose;
       items[idx].quantityOrdered = qty;
       const perPiece = Number(items[idx].perPiecePrice) || 0;
-      items[idx].unitPrice = (qty * perPiece).toFixed(2);
+      items[idx].unitPrice = roundMoney(qty * perPiece).toFixed(2);
     }
 
     setForm({ ...form, items });
@@ -1076,7 +1130,7 @@ const AdminPurchaseOrder = () => {
 
     if (addProductTargetIdx !== null) {
       const items = [...form.items];
-      const piecesPerCarton = Number(newProduct.piecesPerCarton) || 1;
+      const piecesPerCarton = Number(newProduct.piecesPerCarton) || 0;
       const cartons = Number(items[addProductTargetIdx].cartonQuantity) || 0;
       const loose = Number(items[addProductTargetIdx].losePieces) || 0;
       const qty = cartons * piecesPerCarton + loose;
@@ -1089,7 +1143,7 @@ const AdminPurchaseOrder = () => {
         perPiecePrice: newProduct.costPerPiece || '',
         piecesPerCarton: newProduct.piecesPerCarton || '',
         quantityOrdered: qty,
-        unitPrice: qty && perPiece ? (qty * perPiece).toFixed(2) : '',
+        unitPrice: qty && perPiece ? roundMoney(qty * perPiece).toFixed(2) : '',
       };
       setForm({ ...form, items });
     }
@@ -1133,14 +1187,48 @@ const AdminPurchaseOrder = () => {
       return;
     }
 
+    if (sanitizedItems.some(item => item.cartonQuantity > 0 && item.piecesPerCarton <= 0)) {
+      setError('Enter Pcs/Carton for every item that has a Carton Qty.');
+      return;
+    }
+
+    if (sanitizedItems.some(item => item.perPiecePrice < 0 || item.tax < 0 || item.discount < 0)) {
+      setError('Price, tax and discount cannot be negative.');
+      return;
+    }
+
+    if (sanitizedItems.some(item => item.discount > item.unitPrice)) {
+      setError('An item discount cannot exceed that item\'s line amount.');
+      return;
+    }
+
+    if (totals.grandTotal < 0) {
+      setError('Grand total cannot be negative.');
+      return;
+    }
+
+    const paymentAmounts = [form.advanceAmount, form.initialPayment, form.finalPayment, form.cashPaid];
+    if (paymentAmounts.some((value) => toNumber(value) < 0)) {
+      setError('Payment amounts cannot be negative.');
+      return;
+    }
+
+    if (getPaymentOverage() > 0) {
+      setError(`Payments exceed the purchase order total by ${currencyPrefix()}${getPaymentOverage().toFixed(2)}. Reduce the paid amount.`);
+      return;
+    }
+
     const rawPayload = {
       ...form,
       ...totals,
+      shippingCharges: totals.shipping,
+      paymentStatus: derivePaymentStatus(),
       items: sanitizedItems,
       advanceAmount: Number(form.advanceAmount) || undefined,
       creditAmount: Number(form.creditAmount) || undefined,
       initialPayment: Number(form.initialPayment) || undefined,
       finalPayment: Number(form.finalPayment) || undefined,
+      cashPaid: Number(form.cashPaid) || undefined,
       advancePaymentDateTime: normalizeDateTime(form.advancePaymentDateTime) || undefined,
       initialPaymentDateTime: normalizeDateTime(form.initialPaymentDateTime) || undefined,
       finalPaymentDateTime: normalizeDateTime(form.finalPaymentDateTime) || undefined,
@@ -1154,7 +1242,7 @@ const AdminPurchaseOrder = () => {
     try {
       await API.post('/purchase-orders', payload);
       setSuccess('Purchase Order Submitted!');
-      setForm({ ...INITIAL_FORM, items: [{ ...EMPTY_ITEM }] });
+      setForm({ ...INITIAL_FORM, poDate: localDateKey(), items: [{ ...EMPTY_ITEM }] });
     } catch (err) {
       console.error('Backend error:', err);
       const msg = err.response?.data?.message;
@@ -1233,19 +1321,19 @@ const AdminPurchaseOrder = () => {
   const renderAdvancePaymentFields = () => (
     <>
       <Grid item xs={12} sm={6} md={3}>
-        <TextField label="Advance Amount" name="advanceAmount" value={form.advanceAmount} onChange={handleChange} type="number" fullWidth required inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
+        <TextField label="Advance Amount" name="advanceAmount" value={form.advanceAmount} onChange={handleChange} type="number" fullWidth required inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
         <TextField label="Advance Payment Date & Time" name="advancePaymentDateTime" value={form.advancePaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth InputLabelProps={{ shrink: true }} required />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
-        <TextField label="Final Payment" name="finalPayment" value={form.finalPayment} onChange={handleChange} type="number" fullWidth inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
+        <TextField label="Final Payment" name="finalPayment" value={form.finalPayment} onChange={handleChange} type="number" fullWidth inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
         <TextField label="Final Payment Date & Time" name="finalPaymentDateTime" value={form.finalPaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth InputLabelProps={{ shrink: true }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
-        <TextField label="Remaining Payment" value={getRemainingPayment()} fullWidth InputProps={{ readOnly: true }} sx={remainingPaymentSx} />
+        <TextField label="Remaining Payment" value={getRemainingPayment().toFixed(2)} fullWidth InputProps={{ readOnly: true }} sx={remainingPaymentSx} />
       </Grid>
     </>
   );
@@ -1253,19 +1341,19 @@ const AdminPurchaseOrder = () => {
   const renderPartialPaymentFields = () => (
     <>
       <Grid item xs={12} sm={6} md={3}>
-        <TextField label="Initial Payment" name="initialPayment" value={form.initialPayment} onChange={handleChange} type="number" fullWidth required inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
+        <TextField label="Initial Payment" name="initialPayment" value={form.initialPayment} onChange={handleChange} type="number" fullWidth required inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
         <TextField label="Initial Payment Date & Time" name="initialPaymentDateTime" value={form.initialPaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth required InputLabelProps={{ shrink: true }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
-        <TextField label="Final Payment" name="finalPayment" value={form.finalPayment} onChange={handleChange} type="number" fullWidth inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
+        <TextField label="Final Payment" name="finalPayment" value={form.finalPayment} onChange={handleChange} type="number" fullWidth inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
         <TextField label="Final Payment Date & Time" name="finalPaymentDateTime" value={form.finalPaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth InputLabelProps={{ shrink: true }} />
       </Grid>
       <Grid item xs={12} sm={6} md={3}>
-        <TextField label="Remaining Payment" value={getRemainingPayment()} fullWidth InputProps={{ readOnly: true }} sx={remainingPaymentSx} />
+        <TextField label="Remaining Payment" value={getRemainingPayment().toFixed(2)} fullWidth InputProps={{ readOnly: true }} sx={remainingPaymentSx} />
       </Grid>
     </>
   );
@@ -1386,7 +1474,7 @@ const AdminPurchaseOrder = () => {
                               label="Item Source"
                               onChange={(e) => handleItemSourceChange(idx, e.target.value)}
                             >
-                              <MenuItem value="AdminProductList">From AdminProductList</MenuItem>
+                              <MenuItem value="AdminProductList">Existing product</MenuItem>
                               <MenuItem value="NewProduct">New Product</MenuItem>
                             </Select>
                           </FormControl>
@@ -1473,7 +1561,7 @@ const AdminPurchaseOrder = () => {
                     </Grid>
                     <Grid item xs={6} sm={4} md={1}>
                       <TextField
-                        label="Lose Pcs"
+                        label="Loose Pcs"
                         name="losePieces"
                         value={item.losePieces}
                         onChange={(e) => handleItemChange(idx, e)}
@@ -1501,16 +1589,16 @@ const AdminPurchaseOrder = () => {
                       </FormControl>
                     </Grid>
                     <Grid item xs={12} sm={6} md={1}>
-                      <TextField label="Per Piece Price" name="perPiecePrice" value={item.perPiecePrice} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth required />
+                      <TextField label="Per Piece Price" name="perPiecePrice" value={item.perPiecePrice} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth required inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
                     </Grid>
                     <Grid item xs={12} sm={6} md={1}>
                       <TextField label="Unit Price" name="unitPrice" value={item.unitPrice} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth required InputProps={{ readOnly: true }} />
                     </Grid>
                     <Grid item xs={12} sm={6} md={1}>
-                      <TextField label="Tax (%)" name="tax" value={item.tax} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth />
+                      <TextField label={`Tax (${currencyPrefix().trim()})`} name="tax" value={item.tax} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
                     </Grid>
                     <Grid item xs={12} sm={6} md={1}>
-                      <TextField label="Discount" name="discount" value={item.discount} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth />
+                      <TextField label={`Discount (${currencyPrefix().trim()})`} name="discount" value={item.discount} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
                     </Grid>
                       </Grid>
                     </Box>
@@ -1607,7 +1695,7 @@ const AdminPurchaseOrder = () => {
                   <FormControl fullWidth>
                     <InputLabel>Payment Terms</InputLabel>
                     <Select name="paymentTerms" value={form.paymentTerms} label="Payment Terms" onChange={handleChange}>
-                      {['Net 30', 'Net 60', 'COD', 'Advance Payment', 'Partial Payment', 'Cash Payment'].map((t) => (
+                      {PO_PAYMENT_TERMS.map((t) => (
                         <MenuItem key={t} value={t}>{t}</MenuItem>
                       ))}
                     </Select>
@@ -1625,7 +1713,7 @@ const AdminPurchaseOrder = () => {
                 {getPaymentOverage() > 0 && ['Advance Payment', 'Partial Payment', 'Cash Payment'].includes(form.paymentTerms) && (
                   <Grid item xs={12}>
                     <Alert severity="warning" sx={{ py: 0.25 }}>
-                      Payments exceed the purchase order total by Rs. {getPaymentOverage().toFixed(2)}.
+                      Payments exceed the purchase order total by {currencyPrefix()}{getPaymentOverage().toFixed(2)}.
                     </Alert>
                   </Grid>
                 )}
@@ -1643,6 +1731,7 @@ const AdminPurchaseOrder = () => {
                         required
                         inputProps={{
                           min: 0,
+                          step: 'any',
                           sx: {
                             '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' },
                             '&[type=number]': { MozAppearance: 'textfield' },
@@ -1673,7 +1762,7 @@ const AdminPurchaseOrder = () => {
                     <Grid item xs={12} sm={6} md={3}>
                       <TextField
                         label="Remaining Payment"
-                        value={getRemainingPayment()}
+                        value={getRemainingPayment().toFixed(2)}
                         fullWidth
                         InputProps={{
                           readOnly: true,
@@ -1741,7 +1830,7 @@ const AdminPurchaseOrder = () => {
                 <Grid item xs={12} sm={6} md={3}>
                   <FormControl fullWidth>
                     <InputLabel>Payment Status</InputLabel>
-                    <Select name="paymentStatus" value={form.paymentStatus} label="Payment Status" onChange={handleChange}>
+                    <Select name="paymentStatus" value={derivePaymentStatus()} label="Payment Status" disabled>
                       <MenuItem value="Unpaid">Unpaid</MenuItem>
                       <MenuItem value="Partially Paid">Partially Paid</MenuItem>
                       <MenuItem value="Paid">Paid</MenuItem>

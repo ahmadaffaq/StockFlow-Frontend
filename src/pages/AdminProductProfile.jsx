@@ -11,6 +11,15 @@ import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import TrendingFlatIcon from '@mui/icons-material/TrendingFlat';
 import StarIcon from '@mui/icons-material/Star';
 import { useDarkMode } from '../context/DarkModeContext';
+import { currencyPrefix } from '../utils/businessProfile';
+
+// Low stock: at/below reorder level when set; otherwise less than one full carton
+// (or <= 10 pcs when the product has no carton size).
+const DEFAULT_LOW_STOCK_PIECES = 10;
+const isLowStock = (totalPieces, piecesPerCarton, reorderLevel) => {
+  if (reorderLevel > 0) return totalPieces <= reorderLevel;
+  return piecesPerCarton > 0 ? totalPieces < piecesPerCarton : totalPieces <= DEFAULT_LOW_STOCK_PIECES;
+};
 
 const formatNum = n => n?.toLocaleString('en-IN');
 
@@ -87,9 +96,11 @@ const AdminProductProfile = () => {
         list.push('No recent revenue activity.');
       }
 
-      if (totalSold > 0) {
-        const avgPrice = totalRevenue / totalSold;
-        list.push(`Average selling price per unit: Rs. ${formatNum(avgPrice.toFixed(2))}.`);
+      const netUnitsSold = totalSold - totalRefundQty;
+      if (netUnitsSold > 0) {
+        // Net revenue / net units (both after refunds).
+        const avgPrice = totalRevenue / netUnitsSold;
+        list.push(`Average selling price per unit: ${currencyPrefix()}${formatNum(Number(avgPrice.toFixed(2)))}.`);
       }
 
       if (totalRefundQty > 0) {
@@ -126,7 +137,7 @@ const AdminProductProfile = () => {
       const losePieces = Number(product.losePieces) || 0;
       const totalPieces = cartonQuantity * piecesPerCarton + losePieces;
       const reorderLevel = Number(product.reorderLevel) || 0;
-      const isLow = reorderLevel > 0 ? totalPieces <= reorderLevel : (cartonQuantity + (losePieces > 0 ? 1 : 0)) <= 1;
+      const isLow = isLowStock(totalPieces, piecesPerCarton, reorderLevel);
       if (isLow) list.push('Low stock risk based on current inventory and reorder level.');
       if (!isLow && totalPieces < ((reorderLevel || piecesPerCarton * 2) || 10)) {
         list.push('Inventory is okay, but keep close watch for rapid sales events.');
@@ -211,7 +222,11 @@ const AdminProductProfile = () => {
       if (map[key]) {
         const poValue = po.items.reduce((sum, it) => {
           if (it.itemCode === product.SKU) {
-            return sum + (Number(it.quantity) || 0) * (Number(it.unitCost) || 0);
+            // PO lines store quantityOrdered/perPiecePrice (unitPrice = line amount).
+            const lineAmount = Number(it.unitPrice);
+            return sum + (Number.isFinite(lineAmount) && lineAmount > 0
+              ? lineAmount
+              : (Number(it.quantityOrdered) || 0) * (Number(it.perPiecePrice) || 0));
           }
           return sum;
         }, 0);
@@ -229,7 +244,7 @@ const AdminProductProfile = () => {
       const percent = analytics.growthPercent;
       return percent > 0 ? `+${percent}%` : `${percent}%`;
     } else if (thisMonthRevenue > 0) {
-      return `New: Rs. ${formatNum(thisMonthRevenue)}`;
+      return `New: ${currencyPrefix()}${formatNum(thisMonthRevenue)}`;
     } else {
       return 'No change';
     }
@@ -321,7 +336,6 @@ const AdminProductProfile = () => {
         const now = new Date();
         const startThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
         const startPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        const endPrevMonth = new Date(now.getFullYear(), now.getMonth(), 0);
 
         // First pass: gross revenue
         salesForProduct.forEach(sale => {
@@ -334,7 +348,7 @@ const AdminProductProfile = () => {
             grossTotalRevenue += sub;
             if (created >= startThisMonth) {
               grossThisMonthRevenue += sub;
-            } else if (created >= startPrevMonth && created <= endPrevMonth) {
+            } else if (created >= startPrevMonth && created < startThisMonth) {
               grossPrevMonthRevenue += sub;
             }
           });
@@ -365,7 +379,7 @@ const AdminProductProfile = () => {
                   // subtract from monthly gross based on refund date
                   if (refDate >= startThisMonth) {
                     grossThisMonthRevenue -= amt;
-                  } else if (refDate >= startPrevMonth && refDate <= endPrevMonth) {
+                  } else if (refDate >= startPrevMonth && refDate < startThisMonth) {
                     grossPrevMonthRevenue -= amt;
                   }
                 }
@@ -381,7 +395,8 @@ const AdminProductProfile = () => {
         setAnalytics({ totalSold: grossTotalSold, totalRevenue, growthPercent, thisMonthRevenue, prevMonthRevenue, totalRefundQty, totalRefundAmount, totalWarrantyQty });
 
         salesForProduct.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-        setRelatedSales(salesForProduct.slice(0, 10));
+        // Keep every sale for charts/top customers/refunds; the Recent Sales card slices for display.
+        setRelatedSales(salesForProduct);
       } catch (err) {
         setAnalytics({ totalSold: 0, totalRevenue: 0, growthPercent: 0, thisMonthRevenue: 0, prevMonthRevenue: 0 });
         setRelatedSales([]);
@@ -456,7 +471,7 @@ const AdminProductProfile = () => {
               )}
               <Typography variant="body1" gutterBottom>Color: <b>{product.color}</b></Typography>
               <Typography variant="body1">Total Pieces: <b>{formatNum((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0) + (Number(product.losePieces)||0))}</b></Typography>
-              <Typography variant="body1">Stock Quantity: <b>Cart: {formatNum(product.cartonQuantity)}, Lose: {formatNum(product.losePieces)}</b></Typography>
+              <Typography variant="body1">Stock Quantity: <b>Cartons: {formatNum(product.cartonQuantity)}, Loose: {formatNum(product.losePieces)}</b></Typography>
               <Divider sx={{ my: 2 }} />
 
               {(() => {
@@ -465,7 +480,7 @@ const AdminProductProfile = () => {
                 const losePieces = Number(product.losePieces) || 0;
                 const totalPieces = cartonQuantity * piecesPerCarton + losePieces;
                 const reorderLevel = Number(product.reorderLevel) || 0;
-                const isLow = reorderLevel > 0 ? totalPieces <= reorderLevel : (cartonQuantity + (losePieces > 0 ? 1 : 0)) <= 1;
+                const isLow = isLowStock(totalPieces, piecesPerCarton, reorderLevel);
                 return isLow ? (
                   <Alert severity="warning" sx={{ mb: 2 }}>
                     Stock low: {formatNum(totalPieces)} pcs. {reorderLevel ? `Reorder level: ${formatNum(reorderLevel)}.` : ''}
@@ -474,15 +489,15 @@ const AdminProductProfile = () => {
               })()}
               <Typography variant="body2">Carton Quantity: <b>{formatNum(product.cartonQuantity)}</b></Typography>
               <Typography variant="body2">Pieces Per Carton: <b>{formatNum(product.piecesPerCarton)}</b></Typography>
-              <Typography variant="body2">Lose Pieces: <b>{formatNum(product.losePieces)}</b></Typography>
-              <Typography variant="body2">Cost Per Piece: <b>Rs. {formatNum(product.costPerPiece)}</b></Typography>
-              <Typography variant="body2">Cost Per Carton: <b>Rs. {formatNum((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0) * (Number(product.costPerPiece)||0))}</b></Typography>
-              <Typography variant="body2">Selling Per Piece: <b>Rs. {formatNum(product.sellingPerPiece)}</b></Typography>
+              <Typography variant="body2">Loose Pieces: <b>{formatNum(product.losePieces)}</b></Typography>
+              <Typography variant="body2">Cost Per Piece: <b>{currencyPrefix()}{formatNum(product.costPerPiece)}</b></Typography>
+              <Typography variant="body2">Cost Per Carton: <b>{currencyPrefix()}{formatNum((Number(product.piecesPerCarton)||0) * (Number(product.costPerPiece)||0))}</b></Typography>
+              <Typography variant="body2">Selling Per Piece: <b>{currencyPrefix()}{formatNum(product.sellingPerPiece)}</b></Typography>
 
               <Divider sx={{ my: 2 }} />
-              <Typography variant="body2" color="success.main" fontWeight={600}>Per Piece Profit: <b>Rs. {formatNum((Number(product.sellingPerPiece)||0) - (Number(product.costPerPiece)||0))}</b></Typography>
-              <Typography variant="body2" color="success.main" fontWeight={600}>Total Unit Profit: <b>Rs. {formatNum((((Number(product.sellingPerPiece)||0) - (Number(product.costPerPiece)||0)) * (((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0)) + (Number(product.losePieces)||0))))}</b></Typography>
-              <Typography variant="body2" color="info.main" fontWeight={600}>Total Unit Cost: <b>Rs. {formatNum((Number(product.costPerPiece)||0) * (((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0)) + (Number(product.losePieces)||0)))}</b></Typography>
+              <Typography variant="body2" color="success.main" fontWeight={600}>Per Piece Profit: <b>{currencyPrefix()}{formatNum((Number(product.sellingPerPiece)||0) - (Number(product.costPerPiece)||0))}</b></Typography>
+              <Typography variant="body2" color="success.main" fontWeight={600}>Total Unit Profit: <b>{currencyPrefix()}{formatNum((((Number(product.sellingPerPiece)||0) - (Number(product.costPerPiece)||0)) * (((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0)) + (Number(product.losePieces)||0))))}</b></Typography>
+              <Typography variant="body2" color="info.main" fontWeight={600}>Total Unit Cost: <b>{currencyPrefix()}{formatNum((Number(product.costPerPiece)||0) * (((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0)) + (Number(product.losePieces)||0)))}</b></Typography>
               <Typography variant="body2">Date Added: <b>{new Date(product.dateAdded).toLocaleString()}</b></Typography>
             </Box>
           </Grid>
@@ -501,9 +516,9 @@ const AdminProductProfile = () => {
               <Typography variant="h6" fontWeight={700} gutterBottom sx={{display:'flex',alignItems:'center',gap:1, color: darkMode ? 'white' : 'black'}}><AttachMoneyIcon fontSize="small" />Revenue Overview</Typography>
               {analytics ? (
                 <>
-                  <Typography variant="body2">Total Revenue: <b>Rs. {formatNum(analytics.totalRevenue)}</b></Typography>
+                  <Typography variant="body2">Total Revenue: <b>{currencyPrefix()}{formatNum(analytics.totalRevenue)}</b></Typography>
                   {analytics.totalRefundAmount > 0 && (
-                    <Typography variant="body2" color="error">Refunded: Rs. {formatNum(analytics.totalRefundAmount)}</Typography>
+                    <Typography variant="body2" color="error">Refunded: {currencyPrefix()}{formatNum(analytics.totalRefundAmount)}</Typography>
                   )}
                   {analytics.totalWarrantyQty > 0 && (
                     <Typography variant="body2" color="warning.main">Warranty Qty: {formatNum(analytics.totalWarrantyQty)}</Typography>
@@ -531,7 +546,7 @@ const AdminProductProfile = () => {
               {relatedSales.length > 0 ? relatedSales.slice(0, 3).map(sale => (
                 <Box key={sale._id} sx={{ mb: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <Typography variant="body2">{String(sale.invoiceNumber || sale._id).slice(-6)}</Typography>
-                  <Typography variant="caption">Rs. {formatNum(sale.netAmount)}</Typography>
+                  <Typography variant="caption">{currencyPrefix()}{formatNum(sale.netAmount)}</Typography>
                 </Box>
               )) : <Typography variant="body2" color="text.secondary">No Sales</Typography>}
               <Divider sx={{ my: 1 }} />
@@ -552,7 +567,7 @@ const AdminProductProfile = () => {
               {topCustomers.length > 0 ? topCustomers.map(c => (
                 <Box key={c.name} sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
                   <PeopleIcon sx={{ mr: 1 }} />
-                  <Typography variant="body2">{c.name}: {formatNum(c.quantity)} pcs, Rs. {formatNum(c.revenue)}</Typography>
+                  <Typography variant="body2">{c.name}: {formatNum(c.quantity)} pcs, {currencyPrefix()}{formatNum(c.revenue)}</Typography>
                 </Box>
               )) : <Typography variant="body2" color="text.secondary">No customers</Typography>}
             </Paper>
@@ -611,14 +626,14 @@ const AdminProductProfile = () => {
                             const poHeight = (Math.abs(monthlyPOValue[i]?.value || 0) / maxVal) * 120;
                             return (
                               <g key={m.key}>
-                                <rect x={x} y={140 - salesHeight} width={barWidth} height={salesHeight} fill="#667eea" title={`Sales: Rs. ${formatNum(m.revenue)}`} />
-                                <rect x={x + barWidth} y={140 - poHeight} width={barWidth} height={poHeight} fill="#ff9800" title={`PO: Rs. ${formatNum(monthlyPOValue[i]?.value || 0)}`} />
+                                <rect x={x} y={140 - salesHeight} width={barWidth} height={salesHeight} fill="#667eea" title={`Sales: ${currencyPrefix()}${formatNum(m.revenue)}`} />
+                                <rect x={x + barWidth} y={140 - poHeight} width={barWidth} height={poHeight} fill="#ff9800" title={`PO: ${currencyPrefix()}${formatNum(monthlyPOValue[i]?.value || 0)}`} />
                                 <text x={x + barWidth} y={155} textAnchor="middle" fontSize="10">{m.label.split(' ')[0]}</text>
                               </g>
                             );
                           })}
                           {/* Y-axis max */}
-                          <text x="5" y="10" fontSize="10" fill="text.secondary">Rs. {formatNum(maxVal)}</text>
+                          <text x="5" y="10" fontSize="10" fill="text.secondary">{currencyPrefix()}{formatNum(maxVal)}</text>
                         </>);
                       })()}
                     </svg>
@@ -649,7 +664,7 @@ const AdminProductProfile = () => {
                     <Typography variant="subtitle1">Refunds</Typography>
                     {refundEvents.length > 0 ? refundEvents.slice(0,8).map((r,i) => (
                       <Box key={i} sx={{ display:'flex', justifyContent:'space-between', py:0.5 }}>
-                        <Typography variant="body2">Rs. {formatNum(r.amount)}</Typography>
+                        <Typography variant="body2">{currencyPrefix()}{formatNum(r.amount)}</Typography>
                         <Typography variant="caption">{new Date(r.date).toLocaleDateString()}</Typography>
                       </Box>
                     )) : <Typography variant="body2" color="text.secondary">No refunds</Typography>}

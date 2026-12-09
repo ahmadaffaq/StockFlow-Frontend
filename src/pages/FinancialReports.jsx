@@ -10,6 +10,11 @@ import PrintIcon from '@mui/icons-material/Print';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
+import { roundMoney, startOfLocalDay, endOfLocalDay } from '../utils/money';
+import { currencyPrefix } from '../utils/businessProfile';
+
+// Debit-normal accounts (assets, expenses); accept singular/plural category names.
+const isDebitNormal = (category) => /^(asset|expense)/i.test(String(category || '').trim());
 
 const FinancialReports = () => {
   const [tabValue, setTabValue] = useState(0);
@@ -29,8 +34,10 @@ const FinancialReports = () => {
       else if (type === 2) endpoint = '/accounting/balance-sheet';
 
       const params = new URLSearchParams();
-      if (type === 1 && fromDate) params.set('startDate', fromDate);
-      if (type === 1 && toDate) params.set('endDate', `${toDate}T23:59:59.999`);
+      // Send both bounds as absolute instants of the user's local day so the
+      // server can't interpret one as UTC and the other as server-local time.
+      if (type === 1 && fromDate) params.set('startDate', startOfLocalDay(fromDate).toISOString());
+      if (type === 1 && toDate) params.set('endDate', endOfLocalDay(toDate).toISOString());
       const query = params.toString();
       const res = await API.get(query ? `${endpoint}?${query}` : endpoint);
       setReportData(res.data);
@@ -59,13 +66,19 @@ const FinancialReports = () => {
     doc.text(`Generated ${new Date().toLocaleString()}`, 14, 23);
     if (tabValue === 0) {
       const accounts = Array.isArray(reportData) ? reportData : reportData.accounts || [];
+      let debitTotal = 0;
+      let creditTotal = 0;
       const body = accounts.map(account => {
         const balance = Number(account.balance) || 0;
-        const normalDebit = ['Assets', 'Expenses'].includes(account.category);
+        const normalDebit = isDebitNormal(account.category);
+        const debit = normalDebit ? Math.max(balance, 0) : Math.max(-balance, 0);
+        const credit = normalDebit ? Math.max(-balance, 0) : Math.max(balance, 0);
+        debitTotal = roundMoney(debitTotal + debit);
+        creditTotal = roundMoney(creditTotal + credit);
         return [account.code || '-', account.name || '-', account.category || '-',
-          (normalDebit ? Math.max(balance, 0) : Math.max(-balance, 0)).toFixed(2),
-          (normalDebit ? Math.max(-balance, 0) : Math.max(balance, 0)).toFixed(2)];
+          debit.toFixed(2), credit.toFixed(2)];
       });
+      body.push(['', 'TOTAL', '', debitTotal.toFixed(2), creditTotal.toFixed(2)]);
       doc.autoTable({ startY: 30, head: [['Code', 'Account', 'Category', 'Debit', 'Credit']], body });
     } else if (tabValue === 1) {
       const body = [
@@ -93,9 +106,9 @@ const FinancialReports = () => {
     const accounts = Array.isArray(reportData) ? reportData : (reportData?.accounts || []);
     const totals = accounts.reduce((result, account) => {
       const balance = Number(account.balance) || 0;
-      const normalDebit = ['Assets', 'Expenses'].includes(account.category);
-      result.debit += normalDebit ? Math.max(balance, 0) : Math.max(-balance, 0);
-      result.credit += normalDebit ? Math.max(-balance, 0) : Math.max(balance, 0);
+      const normalDebit = isDebitNormal(account.category);
+      result.debit = roundMoney(result.debit + (normalDebit ? Math.max(balance, 0) : Math.max(-balance, 0)));
+      result.credit = roundMoney(result.credit + (normalDebit ? Math.max(-balance, 0) : Math.max(balance, 0)));
       return result;
     }, { debit: 0, credit: 0 });
     
@@ -112,20 +125,20 @@ const FinancialReports = () => {
           <TableBody>
             {accounts.map((acc, i) => {
               const balance = Number(acc.balance) || 0;
-              const normalDebit = ['Assets', 'Expenses'].includes(acc.category);
+              const normalDebit = isDebitNormal(acc.category);
               const isDebit = normalDebit ? balance >= 0 : balance < 0;
               return (
                 <TableRow key={i} hover>
                   <TableCell>{acc.name} ({acc.code})</TableCell>
-                  <TableCell align="right">{isDebit ? `Rs. ${Math.abs(balance).toLocaleString()}` : '-'}</TableCell>
-                  <TableCell align="right">{!isDebit ? `Rs. ${Math.abs(balance).toLocaleString()}` : '-'}</TableCell>
+                  <TableCell align="right">{isDebit ? `${currencyPrefix()}${Math.abs(balance).toLocaleString()}` : '-'}</TableCell>
+                  <TableCell align="right">{!isDebit ? `${currencyPrefix()}${Math.abs(balance).toLocaleString()}` : '-'}</TableCell>
                 </TableRow>
               );
             })}
             <TableRow sx={{ bgcolor: 'action.hover', fontWeight: 700 }}>
               <TableCell sx={{ fontWeight: 700 }}>TOTAL</TableCell>
-              <TableCell align="right" sx={{ fontWeight: 700 }}>Rs. {totals.debit.toLocaleString()}</TableCell>
-              <TableCell align="right" sx={{ fontWeight: 700 }}>Rs. {totals.credit.toLocaleString()}</TableCell>
+              <TableCell align="right" sx={{ fontWeight: 700 }}>{currencyPrefix()}{totals.debit.toLocaleString()}</TableCell>
+              <TableCell align="right" sx={{ fontWeight: 700 }}>{currencyPrefix()}{totals.credit.toLocaleString()}</TableCell>
             </TableRow>
           </TableBody>
         </Table>
@@ -146,12 +159,12 @@ const FinancialReports = () => {
         {(reportData?.income || []).map((item, i) => (
           <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1 }}>
             <Typography>{item.name}</Typography>
-            <Typography>Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
+            <Typography>{currencyPrefix()}{(Number(item.balance) || 0).toLocaleString()}</Typography>
           </Box>
         ))}
         <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 1, fontWeight: 700, borderTop: '1px solid #eee' }}>
           <Typography sx={{ fontWeight: 700 }}>Total Revenue</Typography>
-          <Typography sx={{ fontWeight: 700 }}>Rs. {(Number(reportData?.totalIncome) || 0).toLocaleString()}</Typography>
+          <Typography sx={{ fontWeight: 700 }}>{currencyPrefix()}{(Number(reportData?.totalIncome) || 0).toLocaleString()}</Typography>
         </Box>
       </Box>
 
@@ -161,18 +174,18 @@ const FinancialReports = () => {
         {(reportData?.expenses || []).map((item, i) => (
           <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1 }}>
             <Typography>{item.name}</Typography>
-            <Typography>Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
+            <Typography>{currencyPrefix()}{(Number(item.balance) || 0).toLocaleString()}</Typography>
           </Box>
         ))}
         <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 1, fontWeight: 700, borderTop: '1px solid #eee' }}>
           <Typography sx={{ fontWeight: 700 }}>Total Expenses</Typography>
-          <Typography sx={{ fontWeight: 700 }}>Rs. {(Number(reportData?.totalExpenses) || 0).toLocaleString()}</Typography>
+          <Typography sx={{ fontWeight: 700 }}>{currencyPrefix()}{(Number(reportData?.totalExpenses) || 0).toLocaleString()}</Typography>
         </Box>
       </Box>
 
       <Box sx={{ p: 2, bgcolor: reportData?.netProfit >= 0 ? 'success.light' : 'error.light', borderRadius: 1, display: 'flex', justifyContent: 'space-between' }}>
         <Typography variant="h6" sx={{ fontWeight: 700 }}>Net {reportData?.netProfit >= 0 ? 'Profit' : 'Loss'}</Typography>
-        <Typography variant="h6" sx={{ fontWeight: 700 }}>Rs. {Math.abs(reportData?.netProfit || 0).toLocaleString()}</Typography>
+        <Typography variant="h6" sx={{ fontWeight: 700 }}>{currencyPrefix()}{Math.abs(reportData?.netProfit || 0).toLocaleString()}</Typography>
       </Box>
     </Paper>
   );
@@ -185,12 +198,12 @@ const FinancialReports = () => {
           {(reportData?.assets || []).map((item, i) => (
             <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1, borderBottom: '1px solid #f0f0f0' }}>
               <Typography variant="body2">{item.name}</Typography>
-              <Typography variant="body2">Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
+              <Typography variant="body2">{currencyPrefix()}{(Number(item.balance) || 0).toLocaleString()}</Typography>
             </Box>
           ))}
           <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 2, fontWeight: 700 }}>
             <Typography sx={{ fontWeight: 700 }}>Total Assets</Typography>
-            <Typography sx={{ fontWeight: 700 }}>Rs. {(Number(reportData?.totalAssets) || 0).toLocaleString()}</Typography>
+            <Typography sx={{ fontWeight: 700 }}>{currencyPrefix()}{(Number(reportData?.totalAssets) || 0).toLocaleString()}</Typography>
           </Box>
         </Paper>
       </Grid>
@@ -200,12 +213,12 @@ const FinancialReports = () => {
           {(reportData?.liabilities || []).map((item, i) => (
             <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1, borderBottom: '1px solid #f0f0f0' }}>
               <Typography variant="body2">{item.name}</Typography>
-              <Typography variant="body2">Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
+              <Typography variant="body2">{currencyPrefix()}{(Number(item.balance) || 0).toLocaleString()}</Typography>
             </Box>
           ))}
           <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 2, fontWeight: 700 }}>
             <Typography sx={{ fontWeight: 700 }}>Total Liabilities</Typography>
-            <Typography sx={{ fontWeight: 700 }}>Rs. {(Number(reportData?.totalLiabilities) || 0).toLocaleString()}</Typography>
+            <Typography sx={{ fontWeight: 700 }}>{currencyPrefix()}{(Number(reportData?.totalLiabilities) || 0).toLocaleString()}</Typography>
           </Box>
         </Paper>
         <Paper elevation={2} sx={{ p: 3, borderRadius: 2 }}>
@@ -213,12 +226,12 @@ const FinancialReports = () => {
           {(reportData?.equity || []).map((item, i) => (
             <Box key={i} sx={{ display: 'flex', justifyContent: 'space-between', py: 1, borderBottom: '1px solid #f0f0f0' }}>
               <Typography variant="body2">{item.name}</Typography>
-              <Typography variant="body2">Rs. {(Number(item.balance) || 0).toLocaleString()}</Typography>
+              <Typography variant="body2">{currencyPrefix()}{(Number(item.balance) || 0).toLocaleString()}</Typography>
             </Box>
           ))}
           <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 2, fontWeight: 700 }}>
             <Typography sx={{ fontWeight: 700 }}>Total Equity & Liabilities</Typography>
-            <Typography sx={{ fontWeight: 700 }}>Rs. {((Number(reportData?.totalEquity) || 0) + (Number(reportData?.totalLiabilities) || 0)).toLocaleString()}</Typography>
+            <Typography sx={{ fontWeight: 700 }}>{currencyPrefix()}{((Number(reportData?.totalEquity) || 0) + (Number(reportData?.totalLiabilities) || 0)).toLocaleString()}</Typography>
           </Box>
         </Paper>
       </Grid>

@@ -36,6 +36,7 @@ import {
 import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useDarkMode } from '../context/DarkModeContext';
+import { getBusinessDetails, currencyPrefix } from '../utils/businessProfile';
 
 // Icons
 import AddIcon from '@mui/icons-material/Add';
@@ -58,6 +59,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
 import API from '../api/api';
+import { toNumber, roundMoney, localDateKey } from '../utils/money';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -68,6 +70,9 @@ const PAYMENT_METHOD_OPTIONS = ['Bank Transfer', 'Cheque', 'Cash Payment'];
 const DEFAULT_DELIVERY_METHODS = ['Courier', 'In-house transport'];
 const DEFAULT_PURCHASE_TYPES = ['Local', 'International'];
 const DEFAULT_CURRENCY = ['PKR', 'DOLLAR', 'YAN'];
+// A purchase order may be billed in its own currency (vendor's), else the business currency.
+const PO_CURRENCY_PREFIX = { PKR: 'Rs. ', DOLLAR: '$ ', YAN: '¥ ' };
+const poCurrencyPrefix = (order) => PO_CURRENCY_PREFIX[order?.currency] || currencyPrefix();
 
 const DEFAULT_CATEGORIES = [
   'Electronics',
@@ -107,10 +112,22 @@ const convertToISOString = (dateTimeStr) => {
 
 const calculateDueDate = (paymentTerms, poDate) => {
   if (!poDate || !['Net 30', 'Net 60'].includes(paymentTerms)) return '';
-  const date = new Date(poDate);
-  date.setDate(date.getDate() + (paymentTerms === 'Net 30' ? 30 : 60));
+  // Work purely in UTC so DST/timezone offsets cannot shift the day.
+  const date = new Date(`${String(poDate).slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return '';
+  date.setUTCDate(date.getUTCDate() + (paymentTerms === 'Net 30' ? 30 : 60));
   return date.toISOString().split('T')[0];
 };
+
+/** Calendar date (YYYY-MM-DD) of a PO as stored (date-only, UTC midnight). */
+const getPODateKey = (poDate) => {
+  if (!poDate) return '';
+  if (typeof poDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(poDate)) return poDate.slice(0, 10);
+  const date = new Date(poDate);
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+};
+
+const isCancelledOrder = (order = {}) => String(order.orderStatus || '').toLowerCase() === 'cancelled';
 
 const getStatusColor = (status) => {
   switch (status?.toLowerCase()) {
@@ -186,10 +203,14 @@ const getOrderPaidAmount = (order = {}) => {
 };
 
 const getOrderRemainingAmount = (order = {}) =>
-  Math.max(0, Number(order.grandTotal || 0) - getOrderPaidAmount(order));
+  Math.max(0, roundMoney(Number(order.grandTotal || 0) - getOrderPaidAmount(order)));
 
 const getOrderPaymentOverage = (order = {}) =>
-  Math.max(getOrderPaidAmount(order) - Number(order.grandTotal || 0), 0);
+  Math.max(roundMoney(getOrderPaidAmount(order) - Number(order.grandTotal || 0)), 0);
+
+/** Cash amount for display: falls back to legacy cashAmount when cashPaid is 0/empty (matches getOrderPaidAmount). */
+const getOrderCashAmount = (order = {}) =>
+  toNumber(Number(order.cashPaid) > 0 ? order.cashPaid : order.cashAmount);
 
 // ─── Empty form state for Add Product dialog ──────────────────────────────────
 
@@ -281,14 +302,15 @@ const generatePDF = (order) => {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(15, 37, 110);
-  doc.text('NEW ADIL ELECTRIC CONCERN', 17, 40);
+  const business = getBusinessDetails();
+  doc.text(doc.splitTextToSize(String(business.name).toUpperCase(), 78)[0], 17, 40);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(70, 70, 70);
-  doc.text('4-B, Jamiat Center, Sha Alam Market', 17, 47);
-  doc.text('Lahore, Pakistan',           17, 52);
-  doc.text('Phone: (042) 123-4567',      17, 57);
-  doc.text('Email: info@adilelectric.com', 17, 62);
+  [business.address, business.city, business.phone && `Phone: ${business.phone}`, business.email && `Email: ${business.email}`]
+    .filter(Boolean)
+    .slice(0, 4)
+    .forEach((line, index) => doc.text(doc.splitTextToSize(String(line), 78)[0], 17, 47 + index * 5));
 
   // ── PO info box ──
   doc.setFillColor(250, 250, 250);
@@ -469,7 +491,7 @@ const generatePDF = (order) => {
       const amount = Number(value || 0);
       const date = dateValue ? new Date(dateValue).toLocaleDateString() : 'Date: N/A';
       const paidTag = amount > 0 ? ' | PAID' : '';
-      return `${label}: Rs. ${amount.toFixed(2)} | ${date}${paidTag}`;
+      return `${label}: ${currencyPrefix()}${amount.toFixed(2)} | ${date}${paidTag}`;
     };
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.5);
@@ -479,7 +501,7 @@ const generatePDF = (order) => {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
     doc.setTextColor(0, 0, 0);
-    doc.text(`Remaining: Rs. ${getOrderRemainingAmount(order).toFixed(2)}`, 17, totalsStartY + 46);
+    doc.text(`Remaining: ${currencyPrefix()}${getOrderRemainingAmount(order).toFixed(2)}`, 17, totalsStartY + 46);
   } else {
     paymentText('Payment Terms:', order.paymentTerms || 'Net 30', totalsStartY + 18);
     paymentText('Payment Method:', order.paymentMethod || 'Bank Transfer', totalsStartY + 31);
@@ -558,11 +580,11 @@ const generatePOListPDF = (orders, startDate, endDate) => {
     return [
       index + 1,
       o.poNumber || '-',
-      o.poDate ? new Date(o.poDate).toLocaleDateString() : '-',
+      getPODateKey(o.poDate) || '-',
       o.vendorName || '-',
       itemsCount,
       totalQty,
-      `Rs. ${Number(o.grandTotal || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      `${currencyPrefix()}${Number(o.grandTotal || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       o.paymentStatus || 'Unpaid',
       o.orderStatus || 'Pending'
     ];
@@ -704,7 +726,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
           vendor:          productForm.vendor,
           color:           productForm.color,
           costPerPiece,
-          costPerCarton:   0,
+          costPerCarton:   piecesPerCarton * costPerPiece || 0,
           sellingPerPiece,
           sellingPerCarton,
           cartonQuantity:  0,
@@ -717,7 +739,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
           totalUnitCost:   0,
           SKU:             skuValue,
           image:           productForm.image,
-          warrantyMonths:  Number(productForm.warrantyMonths) || 12,
+          warrantyMonths:  String(productForm.warrantyMonths ?? '').trim() === '' ? 12 : toNumber(productForm.warrantyMonths),
           warehouseAddress: productForm.warehouseAddress,
         },
         {  }
@@ -986,7 +1008,7 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
                       </Typography>
                     </Box>
                     <Alert severity="info" sx={{ mb: 2, borderRadius: 2, py: 0.5 }}>
-                      Product will be saved with <strong>zero stock</strong>. Carton Qty &amp; Lose
+                      Product will be saved with <strong>zero stock</strong>. Carton Qty &amp; Loose
                       Pieces are entered in the Items section below — stock updates automatically
                       when order status is set to <strong>Received</strong>.
                     </Alert>
@@ -1001,9 +1023,10 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
                           onChange={handleChange}
                           required
                           variant="outlined"
-                          InputProps={{ startAdornment: <InputAdornment position="start">Rs</InputAdornment> }}
+                          InputProps={{ startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment> }}
                           inputProps={{
                             min: 0,
+                            step: 'any',
                             sx: {
                               '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' },
                               '&[type=number]': { appearance: 'textfield' },
@@ -1023,9 +1046,10 @@ const AddProductDialog = ({ open, onClose, onProductAdded, vendorName, darkMode 
                           onChange={handleChange}
                           required
                           variant="outlined"
-                          InputProps={{ startAdornment: <InputAdornment position="start">Rs</InputAdornment> }}
+                          InputProps={{ startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment> }}
                           inputProps={{
                             min: 0,
+                            step: 'any',
                             sx: {
                               '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' },
                               '&[type=number]': { appearance: 'textfield' },
@@ -1235,6 +1259,7 @@ const AdminPurchaseReport = () => {
   // ── State ──
   const [currentDate]    = useState(new Date());
   const [orders, setOrders]               = useState([]);
+  const [loading, setLoading]             = useState(true);
   const [filteredOrders, setFilteredOrders] = useState([]);
   const [page, setPage]                   = useState(0);
   const [vendors, setVendors]             = useState([]);
@@ -1336,6 +1361,7 @@ const AdminPurchaseReport = () => {
         const sorted = sortByMostRecent(list);
         setOrders(sorted);
         setFilteredOrders(sorted);
+        setLoading(false); // list is usable; per-order detail keeps loading below
 
         // Fetch products for SKU dropdown
         try {
@@ -1363,6 +1389,8 @@ const AdminPurchaseReport = () => {
       } catch {
         setOrders([]);
         setFilteredOrders([]);
+      } finally {
+        setLoading(false);
       }
     };
     fetchOrders();
@@ -1395,8 +1423,10 @@ const AdminPurchaseReport = () => {
     }
     if (vendorFilter) f = f.filter((o) => (o.vendorName  || '').toLowerCase() === vendorFilter.toLowerCase());
     if (statusFilter) f = f.filter((o) => (o.orderStatus || '').toLowerCase() === statusFilter.toLowerCase());
-    if (startDate)    f = f.filter((o) => o.poDate && new Date(o.poDate) >= new Date(startDate + 'T00:00:00'));
-    if (endDate)      f = f.filter((o) => o.poDate && new Date(o.poDate) <= new Date(endDate   + 'T23:59:59'));
+    // poDate is a calendar date; compare YYYY-MM-DD keys so no timezone can
+    // shift a PO into the neighbouring day and the end date is fully inclusive.
+    if (startDate)    f = f.filter((o) => getPODateKey(o.poDate) && getPODateKey(o.poDate) >= startDate);
+    if (endDate)      f = f.filter((o) => getPODateKey(o.poDate) && getPODateKey(o.poDate) <= endDate);
 
     setFilteredOrders(sortByMostRecent(f));
     setPage(0);
@@ -1409,19 +1439,17 @@ const AdminPurchaseReport = () => {
       setShowNetDueDate(false);
       return;
     }
-    const dueDate = new Date(poDate);
-    dueDate.setDate(dueDate.getDate() + (paymentTerms === 'Net 30' ? 30 : 60));
-    setNetDueDate(dueDate.toISOString().split('T')[0]);
+    const dueKey = calculateDueDate(paymentTerms, poDate);
+    const dueDate = new Date(`${dueKey}T00:00:00`);
+    setNetDueDate(dueKey);
     setRemainingDays(Math.ceil((dueDate - new Date()) / (1000 * 60 * 60 * 24)));
     setShowNetDueDate(true);
   };
 
   const checkShowCashAmount = (paymentTerms, poDate) => {
     if (!paymentTerms || !poDate) return false;
-    const dueDate = new Date(poDate);
-    if      (paymentTerms === 'Net 30') dueDate.setDate(dueDate.getDate() + 30);
-    else if (paymentTerms === 'Net 60') dueDate.setDate(dueDate.getDate() + 60);
-    else { setShowNetDueDate(false); return false; }
+    if (!['Net 30', 'Net 60'].includes(paymentTerms)) { setShowNetDueDate(false); return false; }
+    const dueDate = new Date(`${calculateDueDate(paymentTerms, poDate)}T00:00:00`);
     calculateNetDueDate(paymentTerms, poDate);
     return currentDate >= dueDate;
   };
@@ -1434,7 +1462,7 @@ const AdminPurchaseReport = () => {
       discountTotal += Number(item.discount)  || 0;
     });
     const shipping = Number(editOrder?.shippingCharges) || 0;
-    return { subtotal, taxTotal, discountTotal, grandTotal: subtotal + taxTotal - discountTotal + shipping };
+    return { subtotal, taxTotal, discountTotal, grandTotal: roundMoney(subtotal + taxTotal - discountTotal + shipping) };
   };
 
   // ─── Handlers ─────────────────────────────────────────────────────────────
@@ -1451,7 +1479,7 @@ const AdminPurchaseReport = () => {
     setOriginalOrderStatus(String(fullOrder.orderStatus || '').toLowerCase());
     setEditOrder({
       ...fullOrder,
-      poDate:               fullOrder.poDate               ? fullOrder.poDate.split('T')[0]               : new Date().toISOString().split('T')[0],
+      poDate:               fullOrder.poDate               ? fullOrder.poDate.split('T')[0]               : localDateKey(),
       expectedDeliveryDate: fullOrder.expectedDeliveryDate ? fullOrder.expectedDeliveryDate.split('T')[0] : '',
       orderStatus:          fullOrder.orderStatus   || 'Pending',
       paymentStatus:        fullOrder.paymentStatus || 'Unpaid',
@@ -1465,7 +1493,8 @@ const AdminPurchaseReport = () => {
           ...item,
           itemSource:      item.itemSource  || 'AdminProductList',
           cartonQuantity:  item.cartonQuantity  ?? '',
-          piecesPerCarton: product?.piecesPerCarton ?? item.piecesPerCarton ?? '',
+          // Keep the PO's own pcs/carton; only fall back to the product's current value when the PO has none.
+          piecesPerCarton: Number(item.piecesPerCarton) > 0 ? item.piecesPerCarton : (product?.piecesPerCarton ?? ''),
           losePieces:      item.losePieces  ?? '',
           quantityOrdered: item.quantityOrdered || 0,
           perPiecePrice:   item.perPiecePrice   || 0,
@@ -1499,7 +1528,7 @@ const AdminPurchaseReport = () => {
       initialPaymentDateTime: formatDateTimeForInput(fullOrder.initialPaymentDateTime),
       finalPayment:     fullOrder.finalPayment     || 0,
       finalPaymentDateTime: formatDateTimeForInput(fullOrder.finalPaymentDateTime),
-      cashPaid:         fullOrder.cashPaid         || 0,
+      cashPaid:         getOrderCashAmount(fullOrder),
       remainingPayment: getOrderRemainingAmount(fullOrder).toFixed(2),
       cashPaymentDateTime: formatDateTimeForInput(fullOrder.cashPaymentDateTime),
       attachments:      fullOrder.attachments      || [],
@@ -1522,29 +1551,39 @@ const AdminPurchaseReport = () => {
       items.forEach((item) => {
         const qty           = Number(item.quantityOrdered) || 0;
         const perPiece      = Number(item.perPiecePrice)   || 0;
-        const itemSubtotal  = qty * perPiece;
-        item.unitPrice      = itemSubtotal.toFixed(2);
+        const itemSubtotal  = roundMoney(qty * perPiece);
+        item.unitPrice      = itemSubtotal;
         subtotal      += itemSubtotal;
         taxTotal      += Number(item.tax)      || 0;
         discountTotal += Number(item.discount) || 0;
       });
       const shipping          = Number(updatedOrder.shippingCharges) || 0;
       updatedOrder.items          = items;
-      updatedOrder.subtotal       = subtotal.toFixed(2);
-      updatedOrder.taxTotal       = taxTotal.toFixed(2);
-      updatedOrder.discountTotal  = discountTotal.toFixed(2);
-      updatedOrder.grandTotal     = (subtotal + taxTotal - discountTotal + shipping).toFixed(2);
+      updatedOrder.subtotal       = roundMoney(subtotal);
+      updatedOrder.taxTotal       = roundMoney(taxTotal);
+      updatedOrder.discountTotal  = roundMoney(discountTotal);
+      updatedOrder.grandTotal     = roundMoney(subtotal + taxTotal - discountTotal + shipping);
+    }
+
+    // Shipping changes the grand total, so apply it BEFORE recalculating the balance.
+    if (name === 'shippingCharges') {
+      updatedOrder.shippingCharges = roundMoney(parseFloat(value) || 0);
+      const sub  = parseFloat(updatedOrder.subtotal)      || 0;
+      const tax  = parseFloat(updatedOrder.taxTotal)      || 0;
+      const disc = parseFloat(updatedOrder.discountTotal) || 0;
+      updatedOrder.grandTotal = roundMoney(sub + tax - disc + updatedOrder.shippingCharges);
     }
 
     // Recalculate remaining payment & auto-set payment status
-    if (['advanceAmount', 'initialPayment', 'finalPayment', 'cashPaid', 'paymentTerms', 'grandTotal', 'items'].includes(name)) {
+    if (['advanceAmount', 'initialPayment', 'finalPayment', 'cashPaid', 'paymentTerms', 'grandTotal', 'items', 'shippingCharges'].includes(name)) {
       const grandTotal     = Number(updatedOrder.grandTotal || 0);
       const totalPaid      = getOrderPaidAmount(updatedOrder);
-      const remaining      = Math.max(0, grandTotal - totalPaid);
-      updatedOrder.remainingPayment = remaining.toFixed(2);
+      const remaining      = Math.max(0, roundMoney(grandTotal - totalPaid));
+      updatedOrder.remainingPayment = remaining;
 
-      // Auto-stamp datetime for first-time payment entry
-      const now = new Date().toISOString().slice(0, 16);
+      // Auto-stamp datetime for first-time payment entry (local time, as the
+      // datetime-local inputs and convertToISOString expect).
+      const now = formatDateTimeForInput(new Date());
       if (name === 'advanceAmount'  && value > 0 && !updatedOrder.advanceDateTime)        updatedOrder.advanceDateTime        = now;
       if (name === 'initialPayment' && value > 0 && !updatedOrder.initialPaymentDateTime) updatedOrder.initialPaymentDateTime = now;
       if (name === 'finalPayment'   && value > 0 && !updatedOrder.finalPaymentDateTime)   updatedOrder.finalPaymentDateTime   = now;
@@ -1556,14 +1595,8 @@ const AdminPurchaseReport = () => {
     }
 
     // Update numeric fields that affect grand total
-    if (['shippingCharges', 'advanceAmount', 'initialPayment', 'cashAmount'].includes(name)) {
+    if (['advanceAmount', 'initialPayment', 'cashAmount'].includes(name)) {
       updatedOrder[name] = parseFloat(value) || 0;
-      if (name === 'shippingCharges') {
-        const sub  = parseFloat(updatedOrder.subtotal)      || 0;
-        const tax  = parseFloat(updatedOrder.taxTotal)      || 0;
-        const disc = parseFloat(updatedOrder.discountTotal) || 0;
-        updatedOrder.grandTotal = (sub + tax - disc + parseFloat(value || 0)).toFixed(2);
-      }
     }
 
     // Show/hide net due date based on payment terms / PO date
@@ -1584,14 +1617,14 @@ const AdminPurchaseReport = () => {
   /** Recalculate quantityOrdered and unitPrice for a single item. */
   const recalcItem = (item) => {
     const cartons  = Number(item.cartonQuantity)  || 0;
-    const ppc      = Number(item.piecesPerCarton) || 1;
+    const ppc      = Number(item.piecesPerCarton) || 0;
     const loose    = Number(item.losePieces)      || 0;
     const qty      = cartons * ppc + loose;
     const perPiece = Number(item.perPiecePrice)   || 0;
     return {
       ...item,
       quantityOrdered: qty,
-      unitPrice: (qty * perPiece).toFixed(2),
+      unitPrice: roundMoney(qty * perPiece),
     };
   };
 
@@ -1607,7 +1640,7 @@ const AdminPurchaseReport = () => {
     if (field === 'perPiecePrice') {
       const qty      = Number(items[idx].quantityOrdered) || 0;
       const perPiece = Number(value) || 0;
-      items[idx].unitPrice = (qty * perPiece).toFixed(2);
+      items[idx].unitPrice = roundMoney(qty * perPiece);
     }
 
     handleEditChange({ target: { name: 'items', value: items } });
@@ -1638,7 +1671,7 @@ const AdminPurchaseReport = () => {
   const handleProductAdded = (newProduct) => {
     if (addProductTargetIdx !== null) {
       const items        = [...editOrder.items];
-      const piecesPerCarton = Number(newProduct.piecesPerCarton) || 1;
+      const piecesPerCarton = Number(newProduct.piecesPerCarton) || 0;
       const cartons      = Number(items[addProductTargetIdx].cartonQuantity) || 0;
       const loose        = Number(items[addProductTargetIdx].losePieces)     || 0;
       const qty          = cartons * piecesPerCarton + loose;
@@ -1678,6 +1711,7 @@ const AdminPurchaseReport = () => {
           unitPrice:      '',
           tax:            '',
           discount:       '',
+          isNew:          true,
         },
       ],
     }));
@@ -1698,13 +1732,51 @@ const AdminPurchaseReport = () => {
       }
 
       const currentItems = editOrder.items || [];
-      const newItems     = currentItems.length > originalItemCount
-        ? currentItems.slice(originalItemCount)
-        : [];
+
+      const itemError = currentItems.find((item) =>
+        (Number(item.cartonQuantity) > 0 && !(Number(item.piecesPerCarton) > 0))
+      ) ? 'Enter Pcs/Carton for every item that has a Carton Qty.'
+        : currentItems.some((item) => toNumber(item.perPiecePrice) < 0 || toNumber(item.tax) < 0 || toNumber(item.discount) < 0)
+          ? 'Price, tax and discount cannot be negative.'
+          : currentItems.some((item) => toNumber(item.discount) > toNumber(item.unitPrice))
+            ? 'An item discount cannot exceed that item\'s line amount.'
+            : null;
+      if (itemError) { alert(itemError); return; }
+
+      const dialogTotals = calculateDialogTotals();
+      if (dialogTotals.grandTotal < 0) { alert('Grand total cannot be negative.'); return; }
+      const overage = getOrderPaymentOverage({ ...editOrder, grandTotal: dialogTotals.grandTotal });
+      if (overage > 0) {
+        alert(`Payments exceed the purchase order total by ${currencyPrefix()}${overage.toFixed(2)}. Reduce the paid amount.`);
+        return;
+      }
+
+      // Rows added in this dialog are tagged isNew (index-based slicing missed
+      // new rows when an existing row was deleted in the same edit).
+      const newItems = currentItems.filter((item) => item.isNew);
 
       const { inventoryReceived, ...orderPayload } = editOrder;
       const dataToSend = {
         ...orderPayload,
+        subtotal:         roundMoney(dialogTotals.subtotal),
+        taxTotal:         roundMoney(dialogTotals.taxTotal),
+        discountTotal:    roundMoney(dialogTotals.discountTotal),
+        shippingCharges:  roundMoney(editOrder.shippingCharges),
+        grandTotal:       roundMoney(dialogTotals.grandTotal),
+        remainingPayment: getOrderRemainingAmount({ ...editOrder, grandTotal: dialogTotals.grandTotal }),
+        paymentStatus: (() => {
+          const paid = getOrderPaidAmount(editOrder);
+          if (paid === 0) return 'Unpaid';
+          return getOrderRemainingAmount({ ...editOrder, grandTotal: dialogTotals.grandTotal }) <= 0 ? 'Paid' : 'Partially Paid';
+        })(),
+        finalPayment:     roundMoney(editOrder.finalPayment),
+        cashPaid:         roundMoney(editOrder.cashPaid),
+        items: currentItems.map((item) => ({
+          ...item,
+          unitPrice: roundMoney(item.unitPrice),
+          tax:       roundMoney(item.tax),
+          discount:  roundMoney(item.discount),
+        })),
         advancePaymentDateTime: convertToISOString(editOrder.advanceDateTime),
         initialPaymentDateTime: convertToISOString(editOrder.initialPaymentDateTime),
         finalPaymentDateTime:   convertToISOString(editOrder.finalPaymentDateTime),
@@ -1781,18 +1853,20 @@ const AdminPurchaseReport = () => {
     const end         = endDate     || 'Now';
     const vendor      = vendorFilter || 'All vendors';
     const status      = statusFilter || 'All';
-    const totalAmount = rows.reduce((sum, r) => sum + Number(r.grandTotal || 0), 0);
+    // Cancelled POs are listed but not added to the purchase total.
+    const totalAmount = roundMoney(rows.reduce((sum, r) => (isCancelledOrder(r) ? sum : sum + Number(r.grandTotal || 0)), 0));
+    const cancelledCount = rows.filter(isCancelledOrder).length;
     const dateRange   = startDate || endDate ? `From: ${start} To: ${end}` : 'All Dates';
 
     const rowsHtml = rows.map((r, idx) => `
       <tr>
         <td style="padding:10px;border-bottom:1px solid #ddd;text-align:center;">${idx + 1}</td>
         <td style="padding:10px;border-bottom:1px solid #ddd;font-weight:bold;">${r.poNumber || ''}</td>
-        <td style="padding:10px;border-bottom:1px solid #ddd;">${r.poDate ? (r.poDate.slice ? r.poDate.slice(0, 10) : new Date(r.poDate).toLocaleDateString()) : ''}</td>
+        <td style="padding:10px;border-bottom:1px solid #ddd;">${getPODateKey(r.poDate)}</td>
         <td style="padding:10px;border-bottom:1px solid #ddd;">${r.vendorName || ''}</td>
         <td style="padding:10px;border-bottom:1px solid #ddd;">${r.orderStatus || ''}</td>
         <td style="padding:10px;border-bottom:1px solid #ddd;">${r.paymentStatus || ''}</td>
-        <td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">Rs. ${Number(r.grandTotal || 0).toLocaleString()}</td>
+        <td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;">${currencyPrefix()}${Number(r.grandTotal || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
       </tr>
     `).join('');
 
@@ -1826,7 +1900,7 @@ const AdminPurchaseReport = () => {
           <div class="info-section">
             <p><strong>Date Range:</strong> ${dateRange}</p>
             <p><strong>Vendor Filter:</strong> ${vendor} | <strong>Status Filter:</strong> ${status}</p>
-            <p><strong>Total Purchase Orders:</strong> ${rows.length} | <strong>Total Amount:</strong> Rs. ${totalAmount.toLocaleString()}</p>
+            <p><strong>Total Purchase Orders:</strong> ${rows.length} | <strong>Total Amount:</strong> ${currencyPrefix()}${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${cancelledCount ? ` (excludes ${cancelledCount} cancelled PO${cancelledCount === 1 ? '' : 's'})` : ''}</p>
           </div>
           <h2>Purchase Orders Details</h2>
           <table>
@@ -1844,8 +1918,8 @@ const AdminPurchaseReport = () => {
             <tbody>
               ${rowsHtml}
               <tr class="total-row">
-                <td colspan="6" style="text-align:right;padding:12px;">GRAND TOTAL</td>
-                <td style="text-align:right;padding:12px;">Rs. ${totalAmount.toLocaleString()}</td>
+                <td colspan="6" style="text-align:right;padding:12px;">GRAND TOTAL${cancelledCount ? ' (excl. cancelled)' : ''}</td>
+                <td style="text-align:right;padding:12px;">${currencyPrefix()}${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
               </tr>
             </tbody>
           </table>
@@ -1928,7 +2002,7 @@ const AdminPurchaseReport = () => {
       <Grid item xs={12} sm={6} md={3}>
         <TextField
           label="Remaining Payment"
-          value={editOrder?.remainingPayment || 0}
+          value={toNumber(editOrder?.remainingPayment).toFixed(2)}
           fullWidth
           InputProps={{
             readOnly: true,
@@ -2067,7 +2141,7 @@ const AdminPurchaseReport = () => {
         discountTotal += Number(item.discount)  || 0;
       });
       const shipping   = Number(editOrder?.shippingCharges) || 0;
-      const grandTotal = subtotal + taxTotal - discountTotal + shipping;
+      const grandTotal = roundMoney(subtotal + taxTotal - discountTotal + shipping);
       return { subtotal, taxTotal, discountTotal, grandTotal, shipping };
     };
 
@@ -2346,7 +2420,7 @@ const AdminPurchaseReport = () => {
                           label="Item Source"
                           onChange={(e) => handleItemSourceChange(idx, e.target.value)}
                         >
-                          <MenuItem value="AdminProductList">From AdminProductList</MenuItem>
+                          <MenuItem value="AdminProductList">Existing product</MenuItem>
                           <MenuItem value="NewProduct">New Product</MenuItem>
                         </Select>
                       </FormControl>
@@ -2425,7 +2499,7 @@ const AdminPurchaseReport = () => {
                       />
                     </Grid>
 
-                    {/* Row 2: Carton Qty + Pcs/Carton + Lose Pcs + Total Qty + UOM */}
+                    {/* Row 2: Carton Qty + Pcs/Carton + Loose Pcs + Total Qty + UOM */}
                     <Grid item xs={6} sm={4} md={2}>
                       <TextField
                         label="Carton Qty"
@@ -2452,7 +2526,7 @@ const AdminPurchaseReport = () => {
 
                     <Grid item xs={6} sm={4} md={2}>
                       <TextField
-                        label="Lose Pcs"
+                        label="Loose Pcs"
                         value={item.losePieces ?? ''}
                         size="small"
                         type="number"
@@ -2496,7 +2570,7 @@ const AdminPurchaseReport = () => {
                         type="number"
                         fullWidth
                         required
-                        inputProps={{ sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
+                        inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
                         onChange={(e) => handleEditItemFieldChange(idx, 'perPiecePrice', e.target.value)}
                       />
                     </Grid>
@@ -2514,24 +2588,24 @@ const AdminPurchaseReport = () => {
 
                     <Grid item xs={6} sm={4} md={2}>
                       <TextField
-                        label="Tax (%)"
+                        label={`Tax (${currencyPrefix().trim()})`}
                         value={item.tax ?? ''}
                         size="small"
                         type="number"
                         fullWidth
-                        inputProps={{ sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
+                        inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
                         onChange={(e) => handleEditItemFieldChange(idx, 'tax', e.target.value)}
                       />
                     </Grid>
 
                     <Grid item xs={6} sm={4} md={2}>
                       <TextField
-                        label="Discount"
+                        label={`Discount (${currencyPrefix().trim()})`}
                         value={item.discount ?? ''}
                         size="small"
                         type="number"
                         fullWidth
-                        inputProps={{ sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
+                        inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
                         onChange={(e) => handleEditItemFieldChange(idx, 'discount', e.target.value)}
                       />
                     </Grid>
@@ -2699,7 +2773,7 @@ const AdminPurchaseReport = () => {
             {getEditPaymentOverage() > 0 && (
               <Grid item xs={12}>
                 <Alert severity="warning" sx={{ py: 0.25 }}>
-                  Payments exceed the purchase order total by Rs. {getEditPaymentOverage().toFixed(2)}.
+                  Payments exceed the purchase order total by {currencyPrefix()}{getEditPaymentOverage().toFixed(2)}.
                 </Alert>
               </Grid>
             )}
@@ -3151,20 +3225,20 @@ const AdminPurchaseReport = () => {
                       </TableCell>
 
                       <TableCell sx={{ fontWeight: 'bold', minWidth: 140 }}>
-                        Rs{Number(order.grandTotal || 0).toFixed(2)}
+                        {poCurrencyPrefix(order)}{Number(order.grandTotal || 0).toFixed(2)}
                       </TableCell>
                       <TableCell sx={cellSx} title={order.paymentTerms}>{order.paymentTerms  || 'N/A'}</TableCell>
                       <TableCell sx={cellSx} title={order.paymentMethod}>{order.paymentMethod || 'N/A'}</TableCell>
                       <TableCell sx={{ minWidth: 120 }}>{order.paymentStatus || 'Unpaid'}</TableCell>
-                      <TableCell sx={{ minWidth: 120 }}>Rs{Number((order.cashPaid ?? order.cashAmount) || 0).toFixed(2)}</TableCell>
+                      <TableCell sx={{ minWidth: 120 }}>{poCurrencyPrefix(order)}{getOrderCashAmount(order).toFixed(2)}</TableCell>
                       <TableCell sx={{ minWidth: 160 }}>{formatDateTimeCell(order.cashPaymentDateTime)}</TableCell>
-                      <TableCell sx={{ minWidth: 120 }}>Rs{Number(order.advanceAmount  || 0).toFixed(2)}</TableCell>
+                      <TableCell sx={{ minWidth: 120 }}>{poCurrencyPrefix(order)}{Number(order.advanceAmount  || 0).toFixed(2)}</TableCell>
                       <TableCell sx={{ minWidth: 140 }}>{formatDateTimeCell(order.advancePaymentDateTime || order.advanceDateTime)}</TableCell>
-                      <TableCell sx={{ minWidth: 120 }}>Rs{Number(order.initialPayment || 0).toFixed(2)}</TableCell>
+                      <TableCell sx={{ minWidth: 120 }}>{poCurrencyPrefix(order)}{Number(order.initialPayment || 0).toFixed(2)}</TableCell>
                       <TableCell sx={{ minWidth: 140 }}>{formatDateTimeCell(order.initialPaymentDateTime)}</TableCell>
-                      <TableCell sx={{ minWidth: 120 }}>Rs{Number(order.finalPayment   || 0).toFixed(2)}</TableCell>
+                      <TableCell sx={{ minWidth: 120 }}>{poCurrencyPrefix(order)}{Number(order.finalPayment   || 0).toFixed(2)}</TableCell>
                       <TableCell sx={{ minWidth: 140 }}>{formatDateTimeCell(order.finalPaymentDateTime)}</TableCell>
-                      <TableCell sx={{ minWidth: 140 }}>Rs{remaining}</TableCell>
+                      <TableCell sx={{ minWidth: 140 }}>{poCurrencyPrefix(order)}{remaining}</TableCell>
 
                       {/* Attachments */}
                       <TableCell>
@@ -3209,6 +3283,13 @@ const AdminPurchaseReport = () => {
                     </TableRow>
                   );
                 })}
+                {paginatedOrders.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={8} sx={{ py: 5, color: 'text.secondary', borderBottom: 0, position: 'sticky', left: 0 }}>
+                      {loading ? 'Loading purchase orders…' : orders.length ? 'No purchase orders match these filters.' : 'No purchase orders yet. Create one from “Add Purchase Order”.'}
+                    </TableCell>
+                  </TableRow>
+                )}
               </TableBody>
             </Table>
           </TableContainer>
@@ -3230,7 +3311,7 @@ const AdminPurchaseReport = () => {
               Previous
             </Button>
             <Typography sx={{ mx: { xs: 1, sm: 2 }, fontSize: { xs: '0.875rem', sm: '1rem' } }}>
-              Page {page + 1} of {totalPages}
+              Page {Math.min(page + 1, Math.max(totalPages, 1))} of {Math.max(totalPages, 1)}
             </Typography>
             <Button
               disabled={page >= totalPages - 1}

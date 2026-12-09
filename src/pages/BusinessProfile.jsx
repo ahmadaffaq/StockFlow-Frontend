@@ -5,9 +5,9 @@ import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogCont
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
 import { clearAuth } from '../redux/authSlice';
 import API from '../api/api';
+import { CURRENCIES, DEFAULT_CURRENCY, saveBusinessProfileCache } from '../utils/businessProfile';
 
-const emptyProfile = { name: '', email: '', phone: '', address: '', website: '', currency: 'PKR' };
-const currencies = ['PKR', 'USD', 'EUR', 'GBP', 'AED', 'SAR'];
+const emptyProfile = { name: '', email: '', phone: '', address: '', website: '', currency: DEFAULT_CURRENCY };
 
 const BusinessProfile = () => {
   const [profile, setProfile] = useState(emptyProfile);
@@ -48,7 +48,7 @@ const BusinessProfile = () => {
       const response = await API.put('/business/profile', profile);
       const data = response.data?.profile || response.data?.businessProfile || response.data?.business || response.data || {};
       setProfile(current => Object.fromEntries(Object.keys(emptyProfile).map(key => [key, data[key] ?? current[key]])));
-      try { if (tenantId) localStorage.setItem(`stockflow:business-profile:${tenantId}`, JSON.stringify({ profile: data })); } catch (cacheError) { }
+      saveBusinessProfileCache(tenantId, data);
       setSuccess('Business and invoice details saved.');
     } catch (requestError) {
       setError(requestError.response?.data?.message || 'Could not save business profile.');
@@ -90,9 +90,10 @@ const BusinessProfile = () => {
             <TextField label="Phone" value={profile.phone} onChange={e => setProfile(p => ({ ...p, phone: e.target.value }))} fullWidth />
             <TextField label="Business address" value={profile.address} onChange={e => setProfile(p => ({ ...p, address: e.target.value }))} multiline minRows={2} fullWidth />
             <TextField label="Website" value={profile.website} onChange={e => setProfile(p => ({ ...p, website: e.target.value }))} fullWidth />
-            <TextField select label="Currency" value={profile.currency} onChange={e => setProfile(p => ({ ...p, currency: e.target.value }))} fullWidth>
-              {!currencies.includes(profile.currency) && <MenuItem value={profile.currency}>{profile.currency}</MenuItem>}
-              {currencies.map(currency => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
+            <TextField select label="Currency" value={profile.currency} onChange={e => setProfile(p => ({ ...p, currency: e.target.value }))} fullWidth
+              helperText="Shown on every price, invoice and report. Changing it does not convert amounts already recorded.">
+              {!CURRENCIES.some(currency => currency.code === profile.currency) && <MenuItem value={profile.currency}>{profile.currency}</MenuItem>}
+              {CURRENCIES.map(currency => <MenuItem key={currency.code} value={currency.code}>{currency.code} — {currency.name}</MenuItem>)}
             </TextField>
           </>}
           <Button type="submit" variant="contained" disabled={loading || saving || !profile.name.trim()}>

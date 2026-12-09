@@ -10,6 +10,7 @@ import API from '../api/api';
 import SearchIcon from '@mui/icons-material/Search';
 import AccountTreeIcon from '@mui/icons-material/AccountTree';
 import VisibilityIcon from '@mui/icons-material/Visibility';
+import { currencyPrefix } from '../utils/businessProfile';
 
 const ChartOfAccounts = () => {
   const { darkMode } = useDarkMode();
@@ -46,7 +47,8 @@ const ChartOfAccounts = () => {
       // Use trial-balance endpoint which returns all accounts
       const res = await API.get('/accounting/trial-balance');
       // Backend returns Category, Frontend expects Type
-      const mappedAccounts = (Array.isArray(res.data) ? res.data : []).map(a => ({
+      const rawAccounts = Array.isArray(res.data) ? res.data : (Array.isArray(res.data?.accounts) ? res.data.accounts : []);
+      const mappedAccounts = rawAccounts.map(a => ({
         ...a,
         type: a.category || 'Asset'
       }));
@@ -133,7 +135,7 @@ const ChartOfAccounts = () => {
                       />
                     </TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>
-                      Rs. {(Number(account.balance) || 0).toLocaleString()}
+                      {currencyPrefix()}{(Number(account.balance) || 0).toLocaleString()}
                     </TableCell>
                     <TableCell align="center">
                       <Tooltip title="View Ledger">
@@ -167,9 +169,9 @@ const ChartOfAccounts = () => {
                   {ledgerRows.slice(ledgerPage * 10, ledgerPage * 10 + 10).map((entry, index) => <TableRow key={entry._id || index}>
                     <TableCell>{entry.transactionDate ? new Date(entry.transactionDate).toLocaleString() : '—'}</TableCell>
                     <TableCell>{entry.description || '—'}</TableCell>
-                    <TableCell align="right">{Number(entry.debit) ? `Rs. ${Number(entry.debit).toLocaleString()}` : '—'}</TableCell>
-                    <TableCell align="right">{Number(entry.credit) ? `Rs. ${Number(entry.credit).toLocaleString()}` : '—'}</TableCell>
-                    <TableCell align="right">Rs. {(Number(entry.runningBalance) || 0).toLocaleString()}</TableCell>
+                    <TableCell align="right">{Number(entry.debit) ? `${currencyPrefix()}${Number(entry.debit).toLocaleString()}` : '—'}</TableCell>
+                    <TableCell align="right">{Number(entry.credit) ? `${currencyPrefix()}${Number(entry.credit).toLocaleString()}` : '—'}</TableCell>
+                    <TableCell align="right">{currencyPrefix()}{(Number(entry.runningBalance) || 0).toLocaleString()}</TableCell>
                   </TableRow>)}
                   {!ledgerRows.length && !ledgerError && <TableRow><TableCell colSpan={5} align="center">No ledger transactions for this account.</TableCell></TableRow>}
                 </TableBody>
