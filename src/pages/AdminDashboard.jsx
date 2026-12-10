@@ -3,6 +3,7 @@ import { Box, Toolbar } from '@mui/material';
 import Header from '../components/Header';
 import AdminSidebar from '../components/AdminSidebar';
 import { Outlet } from 'react-router-dom';
+import SubscriptionBanner from '../components/SubscriptionBanner';
 
 const AdminDashboard = ({ darkMode, setDarkMode, user, handleLogout }) => {
   return (
@@ -13,6 +14,7 @@ const AdminDashboard = ({ darkMode, setDarkMode, user, handleLogout }) => {
           instead of stretching the whole page sideways. */}
       <Box component="main" sx={{ flexGrow: 1, minWidth: 0, p: { xs: 1.5, sm: 3 } }}>
         <Toolbar />
+        <SubscriptionBanner />
         <Outlet />
       </Box>
     </Box>

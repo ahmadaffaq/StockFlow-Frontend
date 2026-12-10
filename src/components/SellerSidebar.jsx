@@ -19,6 +19,7 @@ import ExitToAppIcon from '@mui/icons-material/ExitToApp';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import MoneyOffIcon from '@mui/icons-material/MoneyOff';
 import { hasStaffPermission } from '../utils/staffPermissions';
+import { hasFeature } from '../utils/businessProfile';
 
 const drawerWidth = 220;
 const closedWidth = 60;
@@ -85,12 +86,13 @@ const SellerSidebar = ({ user, handleLogout }) => {
   const linkProps = useMemo(() => isMobile ? { onClick: handleDrawerToggle } : {}, [isMobile, handleDrawerToggle]);
   const showLabels = useMemo(() => sidebarOpen || (isMobile && mobileVisible && mobileExpanded), [sidebarOpen, isMobile, mobileVisible, mobileExpanded]);
   const canReadClients = hasStaffPermission(user, 'customers', 'read');
-  const canReadLedger = hasStaffPermission(user, 'customerLedger', 'read');
+  // Staff permission AND the module being on in the business's plan.
+  const canReadLedger = hasFeature('customerLedger') && hasStaffPermission(user, 'customerLedger', 'read');
   const canReadProducts = hasStaffPermission(user, 'products', 'read');
   const canCreateSales = hasStaffPermission(user, 'sales', 'create');
   const canReadSales = hasStaffPermission(user, 'sales', ['read', 'update']) || hasStaffPermission(user, 'refunds', ['create', 'update']) || hasStaffPermission(user, 'warrantyClaims', ['create', 'update']);
   const canOpenSaleEntry = canCreateSales || hasStaffPermission(user, 'sales', 'update') || hasStaffPermission(user, 'refunds', ['create', 'update']) || hasStaffPermission(user, 'warrantyClaims', ['create', 'update']);
-  const canReadRefunds = hasStaffPermission(user, 'refunds', 'read');
+  const canReadRefunds = hasFeature('refunds') && hasStaffPermission(user, 'refunds', 'read');
 
   React.useEffect(() => {
     const handler = () => {

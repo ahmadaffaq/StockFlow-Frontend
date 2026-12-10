@@ -33,8 +33,8 @@
     "@mui/base": "@base-ui/react"
   },
   "scripts": {
-    "start": "vite",
-    "build": "vite build",
+    "start": "node init && vite",
+    "build": "node init && vite build",
     "test": "vitest",
     "preview": "vite preview"
   }

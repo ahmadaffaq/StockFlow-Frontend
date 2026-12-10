@@ -78,6 +78,23 @@ export const CURRENCIES = [
 ];
 export const DEFAULT_CURRENCY = 'PKR';
 
+// The business's plan, module switches and limits, set by the platform owner.
+// Missing data (older API, not loaded yet) means everything is enabled.
+export const getSubscription = () => {
+  const subscription = getCachedBusinessProfile().subscription || {};
+  return {
+    plan: subscription.plan || '',
+    planLabel: subscription.planLabel || '',
+    status: subscription.status || 'active',
+    subscriptionEndsAt: subscription.subscriptionEndsAt || null,
+    features: subscription.features || {},
+    limits: subscription.limits || {},
+  };
+};
+
+// Is a dashboard module switched on? (purchases, customerLedger, accounting, staff, refunds)
+export const hasFeature = (key) => getSubscription().features[key] !== false;
+
 export const getCurrencyCode = () => String(getCachedBusinessProfile().currency || DEFAULT_CURRENCY).toUpperCase();
 
 // Text placed before every amount: "Rs. 1,200", "$1,200", "AED 1,200". The
@@ -87,6 +104,13 @@ export const currencyPrefix = () => {
   const known = CURRENCIES.find((currency) => currency.code === code);
   const prefix = known ? known.prefix : code;
   // Symbols touch the number ($1,200, €1,200); codes and "Rs." keep a space.
+  return /[A-Za-z.]$/.test(prefix) ? `${prefix} ` : prefix;
+};
+
+// Prefix for any currency code (platform console shows many businesses at once).
+export const prefixForCurrency = (code) => {
+  const upper = String(code || DEFAULT_CURRENCY).toUpperCase();
+  const prefix = CURRENCIES.find((currency) => currency.code === upper)?.prefix || upper;
   return /[A-Za-z.]$/.test(prefix) ? `${prefix} ` : prefix;
 };
 
