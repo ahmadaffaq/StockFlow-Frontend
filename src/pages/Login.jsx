@@ -21,6 +21,7 @@ import VisibilityIcon from '@mui/icons-material/Visibility';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
 import Header from '../components/Header';
 import { useDarkMode } from '../context/DarkModeContext';
+import { ACCESS_NOTICE_KEY } from '../api/api';
 
 const Login = () => {
   const [username, setUsername] = useState('');
@@ -33,6 +34,11 @@ const Login = () => {
   const authStatus = useSelector(selectAuthStatus);
   const authError = useSelector(selectAuthError);
   const loading = authStatus === 'loading';
+  // Set by the API client when a business is suspended or its plan has ended mid-session.
+  // Kept until a successful sign-in: the redirect to /login reloads the page.
+  const [accessNotice] = useState(() => {
+    try { return sessionStorage.getItem(ACCESS_NOTICE_KEY) || ''; } catch { return ''; }
+  });
 
   useEffect(() => {
     return () => {
@@ -44,6 +50,7 @@ const Login = () => {
     e.preventDefault();
     const result = await dispatch(loginUser({ username, password }));
     if (loginUser.fulfilled.match(result)) {
+      try { sessionStorage.removeItem(ACCESS_NOTICE_KEY); } catch { /* storage unavailable */ }
       const role = result.payload.role;
       if (role === 'admin') {
         navigate('/admin');
@@ -139,6 +146,10 @@ const Login = () => {
             >
               Sign in to your account to continue
             </Typography>
+
+            {accessNotice && !authError && (
+              <Alert severity="warning" sx={{ mb: 3, borderRadius: '12px', fontSize: '0.875rem' }}>{accessNotice}</Alert>
+            )}
 
             {/* Error Alert */}
             {authError && (

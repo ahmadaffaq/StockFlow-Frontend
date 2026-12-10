@@ -3,7 +3,7 @@ import { Provider, useDispatch, useSelector } from 'react-redux';
 import store from './redux/store';
 import { CssBaseline, Box, CircularProgress } from '@mui/material';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
-import { Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { fetchProducts } from './redux/productsSlice';
 import { logoutUser, restoreSession, selectUser, selectIsAdmin, selectIsSeller, selectIsAuthenticated, selectAuthStatus } from './redux/authSlice';
 import './App.css';
@@ -11,6 +11,7 @@ import { DarkModeProvider, useDarkMode } from './context/DarkModeContext';
 import { hasStaffPermission } from './utils/staffPermissions';
 import API from './api/api';
 import { BUSINESS_PROFILE_EVENT, saveBusinessProfileCache } from './utils/businessProfile';
+import FeatureRoute from './components/FeatureRoute';
 
 const HomePage = lazy(() => import('./pages/HomePage'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
@@ -19,6 +20,7 @@ const AdminHome = lazy(() => import('./pages/AdminHome'));
 const SellerHome = lazy(() => import('./pages/SellerHome'));
 const Login = lazy(() => import('./pages/Login'));
 const CustomerLedger = lazy(() => import('./pages/CustomerLedger'));
+const PlatformApp = lazy(() => import('./platform/PlatformApp'));
 
 function StaffPermissionRoute({ user, module, action = 'read', anyOf = [], children }) {
   const allowed = hasStaffPermission(user, module, action) || anyOf.some(([otherModule, otherAction]) => hasStaffPermission(user, otherModule, otherAction));
@@ -75,6 +77,7 @@ function AppContent() {
   });
 
   const navigate = useNavigate();
+  const location = useLocation();
   const handleLogout = () => {
     dispatch(logoutUser());
     navigate('/login');
@@ -109,6 +112,15 @@ function AppContent() {
     return () => window.removeEventListener(BUSINESS_PROFILE_EVENT, onProfileChanged);
   }, []);
 
+  // Platform (SaaS owner) console: its own full-screen layout, sign-in and session.
+  if (location.pathname === '/platform' || location.pathname.startsWith('/platform/')) {
+    return (
+      <Suspense fallback={<Box sx={{ display: 'grid', placeItems: 'center', minHeight: '100vh' }}><CircularProgress aria-label="Loading" /></Box>}>
+        <Routes><Route path="/platform/*" element={<PlatformApp />} /></Routes>
+      </Suspense>
+    );
+  }
+
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
@@ -135,27 +147,27 @@ function AppContent() {
             <Route path="products" element={<AdminProductList />} />
             <Route path="product/:productId" element={<AdminProductProfile />} />
             <Route path="add-product" element={<AddProduct />} />
-            <Route path="add-purchase" element={<AdminPurchaseOrder />} />
-            <Route path="purchases-report" element={<AdminPurchaseReport />} />
+            <Route path="add-purchase" element={<FeatureRoute feature="purchases" home="/admin"><AdminPurchaseOrder /></FeatureRoute>} />
+            <Route path="purchases-report" element={<FeatureRoute feature="purchases" home="/admin"><AdminPurchaseReport /></FeatureRoute>} />
             <Route path="sellers" element={<AdminSellers />} />
             <Route path="seller-clients" element={<AdminSellerClients />} />
             <Route path="seller-clients/:sellerId" element={<SellerClientDetailWrapper />} />
-            <Route path="vendors/add" element={<VendorForm />} />
-            <Route path="vendors" element={<ViewVendors />} />
-            <Route path="create-seller" element={<CreateSeller />} />
+            <Route path="vendors/add" element={<FeatureRoute feature="purchases" home="/admin"><VendorForm /></FeatureRoute>} />
+            <Route path="vendors" element={<FeatureRoute feature="purchases" home="/admin"><ViewVendors /></FeatureRoute>} />
+            <Route path="create-seller" element={<FeatureRoute feature="staff" home="/admin"><CreateSeller /></FeatureRoute>} />
             <Route path="sales-report" element={<AdminSalesReport />} />
-            <Route path="refunds" element={<AdminRefunds />} />
+            <Route path="refunds" element={<FeatureRoute feature="refunds" home="/admin"><AdminRefunds /></FeatureRoute>} />
             <Route path="sale-entry" element={<SellerSaleEntry />} />
             
             {/* Customer Ledger Routes */}
-            <Route path="customer-ledger" element={<CustomerLedger />} />
-            <Route path="customer-statement/:customerId" element={<CustomerStatement />} />
-            <Route path="outstanding-balances" element={<OutstandingBalances />} />
+            <Route path="customer-ledger" element={<FeatureRoute feature="customerLedger" home="/admin"><CustomerLedger /></FeatureRoute>} />
+            <Route path="customer-statement/:customerId" element={<FeatureRoute feature="customerLedger" home="/admin"><CustomerStatement /></FeatureRoute>} />
+            <Route path="outstanding-balances" element={<FeatureRoute feature="customerLedger" home="/admin"><OutstandingBalances /></FeatureRoute>} />
 
             {/* General Ledger Routes */}
-            <Route path="general-ledger/accounts" element={<ChartOfAccounts />} />
-            <Route path="general-ledger/journal" element={<JournalEntries />} />
-            <Route path="general-ledger/reports" element={<FinancialReports />} />
+            <Route path="general-ledger/accounts" element={<FeatureRoute feature="accounting" home="/admin"><ChartOfAccounts /></FeatureRoute>} />
+            <Route path="general-ledger/journal" element={<FeatureRoute feature="accounting" home="/admin"><JournalEntries /></FeatureRoute>} />
+            <Route path="general-ledger/reports" element={<FeatureRoute feature="accounting" home="/admin"><FinancialReports /></FeatureRoute>} />
             <Route path="business/profile" element={<BusinessProfile />} />
             <Route path="business/audit-logs" element={<BusinessAuditLogs />} />
           </Route>
@@ -165,10 +177,10 @@ function AppContent() {
             <Route path="sale-entry" element={<StaffPermissionRoute user={user} module="sales" action="create" anyOf={[["sales", "update"], ["refunds", "create"], ["refunds", "update"], ["warrantyClaims", "create"], ["warrantyClaims", "update"]]}><SellerSaleEntry /></StaffPermissionRoute>} />
             <Route path="sales-report" element={<StaffPermissionRoute user={user} module="sales" action="read" anyOf={[["sales", "update"], ["refunds", "create"], ["refunds", "update"], ["warrantyClaims", "create"], ["warrantyClaims", "update"]]}><SellerSalesReport /></StaffPermissionRoute>} />
             <Route path="clients" element={<StaffPermissionRoute user={user} module="customers"><SellerClientDetail sellerId={user?._id} /></StaffPermissionRoute>} />
-            <Route path="customer-ledger" element={<StaffPermissionRoute user={user} module="customerLedger"><CustomerLedger /></StaffPermissionRoute>} />
-            <Route path="customer-statement/:customerId" element={<StaffPermissionRoute user={user} module="customerLedger"><CustomerStatement /></StaffPermissionRoute>} />
-            <Route path="outstanding-balances" element={<StaffPermissionRoute user={user} module="customerLedger"><OutstandingBalances /></StaffPermissionRoute>} />
-            <Route path="refunds" element={<StaffPermissionRoute user={user} module="refunds"><SellerRefunds /></StaffPermissionRoute>} />
+            <Route path="customer-ledger" element={<FeatureRoute feature="customerLedger" home="/seller"><StaffPermissionRoute user={user} module="customerLedger"><CustomerLedger /></StaffPermissionRoute></FeatureRoute>} />
+            <Route path="customer-statement/:customerId" element={<FeatureRoute feature="customerLedger" home="/seller"><StaffPermissionRoute user={user} module="customerLedger"><CustomerStatement /></StaffPermissionRoute></FeatureRoute>} />
+            <Route path="outstanding-balances" element={<FeatureRoute feature="customerLedger" home="/seller"><StaffPermissionRoute user={user} module="customerLedger"><OutstandingBalances /></StaffPermissionRoute></FeatureRoute>} />
+            <Route path="refunds" element={<FeatureRoute feature="refunds" home="/seller"><StaffPermissionRoute user={user} module="refunds"><SellerRefunds /></StaffPermissionRoute></FeatureRoute>} />
             <Route path="*" element={<SellerHome />} />
           </Route>
           <Route path="*" element={<Login />} />

@@ -26,6 +26,7 @@ import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import BookIcon from '@mui/icons-material/Book';
 import BusinessIcon from '@mui/icons-material/Business';
 import PointOfSaleIcon from '@mui/icons-material/PointOfSale';
+import { hasFeature } from '../utils/businessProfile';
 
 const drawerWidth = 220;
 const closedWidth = 60;
@@ -260,6 +261,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
     </Tooltip>
         <Collapse in={openSeller} timeout="auto" unmountOnExit>
           <List component="div" disablePadding>
+            {hasFeature('staff') && (
             <ListItem disablePadding>
               <ListItemButton
                 component={Link} {...linkProps}
@@ -275,6 +277,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
                 <ListItemText primary="Create Staff" sx={{ display: showLabels ? 'block' : 'none' }} />
               </ListItemButton>
             </ListItem>
+            )}
             <ListItem disablePadding>
               <ListItemButton
                 component={Link} {...linkProps}
@@ -307,6 +310,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
             </ListItem>
           </List>
         </Collapse>
+        {hasFeature('purchases') && (<>
         {/* Vendors Section */}
         <Tooltip title={!sidebarOpen ? "Vendors" : ""} placement="right">
           <ListItem disablePadding>
@@ -397,6 +401,8 @@ const AdminSidebar = ({ user, handleLogout }) => {
           </List>
         </Collapse>
 
+        </>)}
+        {hasFeature('customerLedger') && (<>
         {/* Customer Ledger Section */}
         <Tooltip title={!sidebarOpen ? "Customer Ledger" : ""} placement="right">
           <ListItem disablePadding>
@@ -434,6 +440,8 @@ const AdminSidebar = ({ user, handleLogout }) => {
           </List>
         </Collapse>
 
+        </>)}
+        {hasFeature('accounting') && (<>
         {/* Accounting Section */}
         <Tooltip title={!sidebarOpen ? "Accounting" : ""} placement="right">
           <ListItem disablePadding>
@@ -482,6 +490,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
           </List>
         </Collapse>
 
+        </>)}
         {/* Sales Section */}
         <Tooltip title={!sidebarOpen ? "New Sale" : ""} placement="right">
           <ListItem disablePadding>
@@ -504,6 +513,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
           </ListItemButton>
         </ListItem>
     </Tooltip>
+        {hasFeature('refunds') && (<>
         <Tooltip title={!sidebarOpen ? "Refunds" : ""} placement="right">
           <ListItem disablePadding>
             <ListItemButton
@@ -518,6 +528,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
           </ListItem>
         </Tooltip>
 
+        </>)}
         {/* Settings Section */}
         <Tooltip title={!sidebarOpen ? "Business Profile" : ""} placement="right">
           <ListItem disablePadding>
