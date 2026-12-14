@@ -174,10 +174,7 @@ const uploadFile = async (file) => {
   const formData = new FormData();
   formData.append('image', file);
   try {
-    const rawApiUrl = import.meta.env.VITE_API_URL || '';
-    const trimmedApiUrl = rawApiUrl.replace(/\/$/, '');
-    const apiRoot = trimmedApiUrl ? (trimmedApiUrl.endsWith('/api') ? trimmedApiUrl : `${trimmedApiUrl}/api`) : '/api';
-    const response = await fetch(`${apiRoot}/upload`, {
+    const response = await fetch(`${API.defaults.baseURL}/upload`, {
       method: 'POST',
       body: formData,
       credentials: 'include',

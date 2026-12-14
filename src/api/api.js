@@ -1,11 +1,15 @@
 import axios from 'axios';
 
 const getApiBaseUrl = () => {
+  // Production always talks to the same-origin /api route, which vercel.json
+  // forwards to the backend. Calling the backend's own domain directly makes the
+  // login cookie a third-party cookie, and Safari/iPhone and many mobile
+  // browsers block those ("No token, authorization denied").
+  if (import.meta.env.PROD) return '/api';
+
+  // Local development: the Vite proxy handles /api unless a URL is configured.
   const configuredUrl = import.meta.env.VITE_API_URL?.trim();
   if (configuredUrl) return configuredUrl.replace(/\/$/, '');
-
-  // Use the Vite proxy during local development and same-origin API routes in
-  // production. Deployments with a separate API host should set VITE_API_URL.
   return '/api';
 };
 
