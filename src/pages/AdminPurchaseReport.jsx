@@ -57,7 +57,7 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import CloseIcon from '@mui/icons-material/Close';
 
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import API from '../api/api';
 import { toNumber, roundMoney, localDateKey } from '../utils/money';
 
@@ -590,7 +590,7 @@ const generatePOListPDF = (orders, startDate, endDate) => {
     ];
   });
   
-  doc.autoTable({
+  autoTable(doc, {
     startY: 35,
     head: [['S/N', 'PO Number', 'Date', 'Vendor', 'Items', 'Total Qty', 'Grand Total', 'Payment Status', 'Order Status']],
     body: tableData,

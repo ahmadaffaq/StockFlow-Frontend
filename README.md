@@ -31,7 +31,9 @@ Cookie authentication uses `VITE_AUTH_SESSION_ENDPOINT=/api/auth/session` to res
 
 ## Deployment
 
-Build with `npm run build` and publish the `build/` directory to a static host. Configure the host to serve `index.html` for application routes and set `VITE_API_URL` to the public API base URL before building. `vercel.json` contains the SPA rewrite and Vite build/output settings.
+Build with `npm run build` and publish the `build/` directory to a static host. Configure the host to serve `index.html` for application routes. `vercel.json` contains the SPA rewrite and Vite build/output settings.
+
+On Vercel, `vercel.json` also forwards `/api/*` to the backend deployment, so the browser talks to the API on the frontend's own address. Leave `VITE_API_URL` **unset** in production: if it points at the backend's own `*.vercel.app` address, the sign-in cookie becomes a third-party cookie, which iPhones and many Android browsers block ("No token, authorization denied" after a successful login). If the backend moves, update the `destination` in `vercel.json`.
 
 The API must independently enforce authentication, role permissions, and tenant-level data access. Client-side route checks are only navigation behavior and are not security controls.
 

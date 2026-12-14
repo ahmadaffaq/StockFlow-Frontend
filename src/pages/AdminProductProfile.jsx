@@ -1,696 +1,412 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { Box, Typography, Divider, Chip, Paper, Grid, Button, Tooltip, Alert, LinearProgress, Dialog, DialogTitle, DialogContent, DialogActions, IconButton, Stack, useTheme, useMediaQuery } from '@mui/material';
-import API from '../api/api';
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom';
+import {
+  Alert, Avatar, Box, Button, Chip, CircularProgress, Divider, LinearProgress, Link, Paper, Stack, Tab, Table, TableBody,
+  TableCell, TableContainer, TableHead, TableRow, Tabs, Tooltip, Typography,
+} from '@mui/material';
+import { alpha, useTheme } from '@mui/material/styles';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import PointOfSaleIcon from '@mui/icons-material/PointOfSale';
+import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
-import AttachMoneyIcon from '@mui/icons-material/AttachMoney';
-import PeopleIcon from '@mui/icons-material/People';
-import InventoryIcon from '@mui/icons-material/Inventory';
-import CloseIcon from '@mui/icons-material/Close';
 import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import TrendingFlatIcon from '@mui/icons-material/TrendingFlat';
-import StarIcon from '@mui/icons-material/Star';
-import { useDarkMode } from '../context/DarkModeContext';
-import { currencyPrefix } from '../utils/businessProfile';
+import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
+import ImageNotSupportedOutlinedIcon from '@mui/icons-material/ImageNotSupportedOutlined';
+import API from '../api/api';
+import { formatMoney } from '../utils/businessProfile';
+import { roundMoney, toNumber } from '../utils/money';
+import { chartMonthsOf, pricingOf, purchasesOf, salesStatsOf, stockOf } from '../utils/productStats';
 
-// Low stock: at/below reorder level when set; otherwise less than one full carton
-// (or <= 10 pcs when the product has no carton size).
-const DEFAULT_LOW_STOCK_PIECES = 10;
-const isLowStock = (totalPieces, piecesPerCarton, reorderLevel) => {
-  if (reorderLevel > 0) return totalPieces <= reorderLevel;
-  return piecesPerCarton > 0 ? totalPieces < piecesPerCarton : totalPieces <= DEFAULT_LOW_STOCK_PIECES;
-};
+// ---------------------------------------------------------------------------
+// Presentation
+// ---------------------------------------------------------------------------
 
-const formatNum = n => n?.toLocaleString('en-IN');
+const money = (value) => formatMoney(roundMoney(value));
+const count = (value) => toNumber(value).toLocaleString();
+const shortDate = (value) => (value && !Number.isNaN(new Date(value).getTime()) ? new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+const percent = (value) => (value === null || value === undefined ? '—' : `${value.toFixed(1)}%`);
+
+function Section({ title, action, children, sx }) {
+  return (
+    <Paper variant="outlined" sx={{ p: { xs: 2, sm: 2.5 }, borderRadius: 3, ...sx }}>
+      {(title || action) && (
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 1.5 }}>
+          <Typography fontWeight={700}>{title}</Typography>
+          {action}
+        </Box>
+      )}
+      {children}
+    </Paper>
+  );
+}
+
+function Fact({ label, value, strong, color }) {
+  return (
+    <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, py: 0.75 }}>
+      <Typography variant="body2" color="text.secondary">{label}</Typography>
+      <Typography variant="body2" sx={{ fontWeight: strong ? 700 : 500, color, textAlign: 'right', whiteSpace: 'nowrap' }}>{value}</Typography>
+    </Box>
+  );
+}
+
+function Kpi({ label, value, hint, color }) {
+  return (
+    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, minWidth: 0 }}>
+      <Typography variant="body2" color="text.secondary" noWrap>{label}</Typography>
+      <Typography sx={{ fontWeight: 800, fontSize: { xs: '1.25rem', md: '1.4rem' }, color: color || 'text.primary', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{value}</Typography>
+      {hint && <Typography variant="caption" color="text.secondary" component="div" noWrap>{hint}</Typography>}
+    </Paper>
+  );
+}
+
+function TrendChart({ months }) {
+  const theme = useTheme();
+  const max = Math.max(1, ...months.map((m) => Math.max(Math.abs(m.revenue), m.purchases)));
+  const salesColor = theme.palette.primary.main;
+  const poColor = theme.palette.warning.main;
+  return (
+    <Box>
+      <Box sx={{ display: 'flex', gap: 2, mb: 2, flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}><Box sx={{ width: 10, height: 10, borderRadius: '2px', bgcolor: salesColor }} /><Typography variant="caption" color="text.secondary">Net sales</Typography></Box>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}><Box sx={{ width: 10, height: 10, borderRadius: '2px', bgcolor: poColor }} /><Typography variant="caption" color="text.secondary">Purchases</Typography></Box>
+      </Box>
+      <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))`, gap: { xs: 0.75, sm: 1.5 }, alignItems: 'end', height: 170 }}>
+        {months.map((month) => (
+          <Box key={month.key} sx={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', minWidth: 0 }}>
+            <Box sx={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'center', gap: '3px', flex: 1 }}>
+              <Tooltip title={`Net sales: ${money(month.revenue)}`} arrow>
+                <Box sx={{ width: '42%', maxWidth: 22, borderRadius: '4px 4px 0 0', bgcolor: salesColor, height: `${Math.max(month.revenue > 0 ? 3 : 0, (Math.max(month.revenue, 0) / max) * 100)}%` }} />
+              </Tooltip>
+              <Tooltip title={`Purchases: ${money(month.purchases)}`} arrow>
+                <Box sx={{ width: '42%', maxWidth: 22, borderRadius: '4px 4px 0 0', bgcolor: poColor, height: `${Math.max(month.purchases > 0 ? 3 : 0, (month.purchases / max) * 100)}%` }} />
+              </Tooltip>
+            </Box>
+            <Typography variant="caption" color="text.secondary" textAlign="center" sx={{ mt: 0.75, borderTop: 1, borderColor: 'divider', pt: 0.5 }}>{month.label}</Typography>
+          </Box>
+        ))}
+      </Box>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>Hover a bar for the amount. Highest month: {money(max)}.</Typography>
+    </Box>
+  );
+}
+
+function EmptyRow({ colSpan, text }) {
+  return <TableRow><TableCell colSpan={colSpan} align="center" sx={{ py: 4, color: 'text.secondary' }}>{text}</TableCell></TableRow>;
+}
 
 const AdminProductProfile = () => {
   const { productId } = useParams();
+  const navigate = useNavigate();
+  const theme = useTheme();
   const [product, setProduct] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  // analytics will now include month revenue values
-  const [analytics, setAnalytics] = useState(null);
-  const [relatedPOs, setRelatedPOs] = useState([]);
-  const [relatedSales, setRelatedSales] = useState([]);
-  const [activityOpen, setActivityOpen] = useState(false);
+  const [sales, setSales] = useState([]);
+  const [purchaseOrders, setPurchaseOrders] = useState([]);
+  const [activityLoading, setActivityLoading] = useState(true);
+  const [activityError, setActivityError] = useState('');
+  const [tab, setTab] = useState('sales');
+  const [imageFailed, setImageFailed] = useState(false);
 
-  // derived values
-  const topCustomers = useMemo(() => {
-    if (!relatedSales.length) return [];
-    const map = {};
-    relatedSales.forEach(sale => {
-      const name = sale.customerName || 'Unknown';
-      if (!map[name]) map[name] = { quantity: 0, revenue: 0 };
-      // sum from items
-      sale.items.forEach(it => {
-        const matches = it.productId === productId || (!it.productId && product && product.SKU && it.SKU === product.SKU);
-        if (matches) {
-          map[name].quantity += Number(it.quantity) || 0;
-          map[name].revenue += Number(it.subtotal) || 0;
-        }
-      });
-      // subtract refunds
-      if (Array.isArray(sale.refunds)) {
-        sale.refunds.forEach(r => {
-          r.items.forEach(it => {
-            const matches = it.productId === productId || (!it.productId && product && product.SKU && it.SKU === product.SKU);
-            if (matches) {
-              const qty = Number(it.quantity) || 0;
-              const amt = qty * (Number(it.perPiecePrice) || 0);
-              map[name].quantity -= qty;
-              map[name].revenue -= amt;
-            }
-          });
-        });
-      }
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    setImageFailed(false);
+    API.get(`/products/${productId}`)
+      .then((res) => { if (active) setProduct(res.data); })
+      .catch((requestError) => { if (active) setError(requestError.response?.data?.message || 'Could not load this product.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [productId]);
+
+  useEffect(() => {
+    if (!product) return undefined;
+    let active = true;
+    setActivityLoading(true);
+    setActivityError('');
+    Promise.allSettled([API.get('/sales'), API.get('/purchase-orders')]).then(([salesResult, poResult]) => {
+      if (!active) return;
+      setSales(salesResult.status === 'fulfilled' && Array.isArray(salesResult.value.data) ? salesResult.value.data : []);
+      setPurchaseOrders(poResult.status === 'fulfilled' && Array.isArray(poResult.value.data) ? poResult.value.data : []);
+      if (salesResult.status === 'rejected' || poResult.status === 'rejected') setActivityError('Some sales or purchase history could not be loaded, so figures may be incomplete.');
+      setActivityLoading(false);
     });
-    const arr = Object.entries(map).map(([name, data]) => ({ name, ...data }));
-    arr.sort((a, b) => b.revenue - a.revenue);
-    return arr.slice(0, 5);
-  }, [relatedSales, product, productId]);
+    return () => { active = false; };
+  }, [product]);
+
+  // Refresh stock when sales or products change elsewhere in the app.
+  useEffect(() => {
+    const refresh = () => API.get(`/products/${productId}`).then((res) => setProduct(res.data)).catch(() => {});
+    window.addEventListener('sales:changed', refresh);
+    window.addEventListener('products:changed', refresh);
+    return () => { window.removeEventListener('sales:changed', refresh); window.removeEventListener('products:changed', refresh); };
+  }, [productId]);
+
+  const stock = useMemo(() => (product ? stockOf(product) : null), [product]);
+  const pricing = useMemo(() => (product && stock ? pricingOf(product, stock) : null), [product, stock]);
+  const stats = useMemo(() => (product ? salesStatsOf(sales, product, productId) : null), [sales, product, productId]);
+  const purchases = useMemo(() => (product ? purchasesOf(purchaseOrders, product, productId) : []), [purchaseOrders, product, productId]);
+  const chartMonths = useMemo(() => (stats ? chartMonthsOf(stats, purchases) : []), [stats, purchases]);
 
   const insights = useMemo(() => {
+    if (!stats || !stock || !pricing) return [];
     const list = [];
-    if (analytics) {
-      const {
-        thisMonthRevenue = 0,
-        prevMonthRevenue = 0,
-        totalSold = 0,
-        totalRevenue = 0,
-        totalRefundQty = 0,
-        totalRefundAmount = 0,
-        totalWarrantyQty = 0,
-      } = analytics;
-
-      if (prevMonthRevenue > 0) {
-        if (analytics.growthPercent > 0) {
-          list.push('Revenue up month-over-month (positive momentum).');
-        } else if (analytics.growthPercent < 0) {
-          list.push('Revenue declining compared to last month (action required).');
-        } else {
-          list.push('Revenue stable compared to last month.');
-        }
-      } else if (thisMonthRevenue > 0) {
-        list.push('New revenue generated this month.');
-      } else {
-        list.push('No recent revenue activity.');
-      }
-
-      const netUnitsSold = totalSold - totalRefundQty;
-      if (netUnitsSold > 0) {
-        // Net revenue / net units (both after refunds).
-        const avgPrice = totalRevenue / netUnitsSold;
-        list.push(`Average selling price per unit: ${currencyPrefix()}${formatNum(Number(avgPrice.toFixed(2)))}.`);
-      }
-
-      if (totalRefundQty > 0) {
-        const refundRate = ((totalRefundQty / (totalSold || 1)) * 100).toFixed(1);
-        list.push(`Refund rate: ${refundRate}% (${formatNum(totalRefundQty)} unit(s) refunded).`);
-      }
-
-      if (totalWarrantyQty > 0) {
-        const warrantyRate = ((totalWarrantyQty / (totalSold || 1)) * 100).toFixed(1);
-        list.push(`Warranty claim rate: ${warrantyRate}% (${formatNum(totalWarrantyQty)} unit(s)).`);
-      }
-
-      if (thisMonthRevenue >= prevMonthRevenue * 1.5 && prevMonthRevenue > 0) {
-        list.push('Strong growth: 50%+ increase over last month.');
-      }
-
-      if (thisMonthRevenue < prevMonthRevenue * 0.8 && prevMonthRevenue > 0) {
-        list.push('Important: Monthly revenue dropped >20% - review promotions or stock.');
-      }
-    }
-
-    if (relatedPOs.length > 3) {
-      list.push('High reorder frequency detected (expected for fast-moving products).');
-    }
-
-    if (relatedPOs.length <= 1) {
-      list.push('Few recent purchase orders (single/missing restock history).');
-    }
-
-    // low stock insight reused from earlier stock low calculation
-    if (product) {
-      const cartonQuantity = Number(product.cartonQuantity) || 0;
-      const piecesPerCarton = Number(product.piecesPerCarton) || 0;
-      const losePieces = Number(product.losePieces) || 0;
-      const totalPieces = cartonQuantity * piecesPerCarton + losePieces;
-      const reorderLevel = Number(product.reorderLevel) || 0;
-      const isLow = isLowStock(totalPieces, piecesPerCarton, reorderLevel);
-      if (isLow) list.push('Low stock risk based on current inventory and reorder level.');
-      if (!isLow && totalPieces < ((reorderLevel || piecesPerCarton * 2) || 10)) {
-        list.push('Inventory is okay, but keep close watch for rapid sales events.');
-      }
-    }
-
-    if (list.length === 0) {
-      list.push('No specific insights available yet. Check back after more sales/log data.');
-    }
-
+    if (stock.isOut) list.push({ tone: 'error', text: 'Out of stock. Create a purchase order to restock before the next sale.' });
+    else if (stock.isLow) list.push({ tone: 'warning', text: `Low stock: ${count(stock.total)} pcs left${stock.reorderLevel ? ` (reorder level ${count(stock.reorderLevel)})` : ''}.` });
+    else if (stock.isWatch) list.push({ tone: 'info', text: 'Stock is getting close to the low-stock level. Keep an eye on it.' });
+    if (pricing.profit < 0) list.push({ tone: 'error', text: 'Selling price is below cost: every sale loses money.' });
+    else if (pricing.margin !== null && pricing.margin < 10) list.push({ tone: 'warning', text: `Thin margin of ${percent(pricing.margin)}. Consider reviewing the selling price.` });
+    if (stats.growth !== null) {
+      if (stats.growth >= 50) list.push({ tone: 'success', text: `Strong month: net sales up ${percent(stats.growth)} on last month.` });
+      else if (stats.growth <= -20) list.push({ tone: 'warning', text: `Net sales down ${percent(Math.abs(stats.growth))} on last month. Review pricing, promotions or stock.` });
+    } else if (stats.thisMonthRevenue > 0) list.push({ tone: 'success', text: 'First sales recorded this month.' });
+    if (stats.unitsSold === 0) list.push({ tone: 'info', text: 'No sales recorded for this product yet.' });
+    if (stats.refundRate >= 5) list.push({ tone: 'warning', text: `High refund rate: ${percent(stats.refundRate)} of units sold were refunded.` });
+    if (stats.warrantyRate >= 5) list.push({ tone: 'warning', text: `High warranty claim rate: ${percent(stats.warrantyRate)} of units sold.` });
+    if (stats.unitsSold > 0 && purchases.length === 0) list.push({ tone: 'info', text: 'No purchase orders found for this product.' });
     return list;
-  }, [analytics, relatedPOs, product]);
+  }, [stats, stock, pricing, purchases]);
 
-  const theme = useTheme();
-  const isSm = useMediaQuery(theme.breakpoints.down('sm'));
-  const { darkMode } = useDarkMode();
+  if (loading) return <Box sx={{ display: 'grid', placeItems: 'center', py: 10 }}><CircularProgress /></Box>;
+  if (error || !product) {
+    return (
+      <Box sx={{ maxWidth: 560, mx: 'auto', py: 6 }}>
+        <Alert severity="error" action={<Button color="inherit" onClick={() => navigate('/admin/products')}>Back</Button>}>{error || 'Product not found.'}</Alert>
+      </Box>
+    );
+  }
 
-  const monthlyProgress = useMemo(() => {
-    if (!analytics) return 0;
-    const { thisMonthRevenue = 0, prevMonthRevenue = 0 } = analytics;
-    if (prevMonthRevenue <= 0) {
-      return thisMonthRevenue > 0 ? 100 : 0;
-    }
-    return Math.min(100, Math.round((thisMonthRevenue / prevMonthRevenue) * 100));
-  }, [analytics]);
-
-  // Build monthly revenue series (last 6 months) for a simple bar chart
-  const monthlyRevenue = useMemo(() => {
-    if (!relatedSales.length) return [];
-    const now = new Date();
-    const months = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${d.getMonth()}`;
-      months.push({ key, label: d.toLocaleString('default', { month: 'short', year: 'numeric' }), revenue: 0 });
-    }
-    const map = Object.fromEntries(months.map(m => [m.key, m]));
-    // first pass gross
-    relatedSales.forEach(sale => {
-      const created = new Date(sale.createdAt);
-      const key = `${created.getFullYear()}-${created.getMonth()}`;
-      sale.items.forEach(it => {
-        const matches = it.productId === productId || (!it.productId && product && product.SKU && it.SKU === product.SKU);
-        if (matches && map[key]) {
-          map[key].revenue += Number(it.subtotal) || 0;
-        }
-      });
-    });
-    // second pass refunds
-    relatedSales.forEach(sale => {
-      if (Array.isArray(sale.refunds)) {
-        sale.refunds.forEach(r => {
-          const refDate = new Date(r.createdAt);
-          const key = `${refDate.getFullYear()}-${refDate.getMonth()}`;
-          r.items.forEach(it => {
-            const matches = it.productId === productId || (!it.productId && product && product.SKU && it.SKU === product.SKU);
-            if (matches && map[key]) {
-              const amt = (Number(it.quantity) || 0) * (Number(it.perPiecePrice) || 0);
-              map[key].revenue -= amt;
-            }
-          });
-        });
-      }
-    });
-    return Object.values(map);
-  }, [relatedSales, product, productId]);
-
-  // Build monthly PO value series (last 6 months)
-  const monthlyPOValue = useMemo(() => {
-    if (!relatedPOs.length) return [];
-    const now = new Date();
-    const months = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${d.getMonth()}`;
-      months.push({ key, label: d.toLocaleString('default', { month: 'short', year: 'numeric' }), value: 0 });
-    }
-    const map = Object.fromEntries(months.map(m => [m.key, m]));
-    relatedPOs.forEach(po => {
-      const created = new Date(po.poDate);
-      const key = `${created.getFullYear()}-${created.getMonth()}`;
-      if (map[key]) {
-        const poValue = po.items.reduce((sum, it) => {
-          if (it.itemCode === product.SKU) {
-            // PO lines store quantityOrdered/perPiecePrice (unitPrice = line amount).
-            const lineAmount = Number(it.unitPrice);
-            return sum + (Number.isFinite(lineAmount) && lineAmount > 0
-              ? lineAmount
-              : (Number(it.quantityOrdered) || 0) * (Number(it.perPiecePrice) || 0));
-          }
-          return sum;
-        }, 0);
-        map[key].value += poValue;
-      }
-    });
-    return Object.values(map);
-  }, [relatedPOs, product]);
-
-  // Friendly growth label (handles zero previous month)
-  const growthLabel = useMemo(() => {
-    if (!analytics) return '-';
-    const { thisMonthRevenue = 0, prevMonthRevenue = 0 } = analytics;
-    if (prevMonthRevenue > 0) {
-      const percent = analytics.growthPercent;
-      return percent > 0 ? `+${percent}%` : `${percent}%`;
-    } else if (thisMonthRevenue > 0) {
-      return `New: ${currencyPrefix()}${formatNum(thisMonthRevenue)}`;
-    } else {
-      return 'No change';
-    }
-  }, [analytics]);
-
-  // create flat lists of individual refund and warranty events for display
-  const refundEvents = useMemo(() => {
-    const list = [];
-    relatedSales.forEach(sale => {
-      if (Array.isArray(sale.refunds)) {
-        sale.refunds.forEach(ref => {
-          ref.items.forEach(it => {
-            if (it.productId === productId || (product && product.SKU && it.SKU === product.SKU)) {
-              list.push({
-                saleId: sale._id,
-                qty: it.quantity,
-                amount: (Number(it.quantity) || 0) * (Number(it.perPiecePrice) || 0),
-                date: ref.createdAt,
-                reason: ref.reason || ''
-              });
-            }
-          });
-        });
-      }
-    });
-    return list.sort((a,b)=> new Date(b.date)-new Date(a.date));
-  }, [relatedSales, product, productId]);
-
-  const warrantyEvents = useMemo(() => {
-    const list = [];
-    relatedSales.forEach(sale => {
-      if (Array.isArray(sale.warrantyClaims)) {
-        sale.warrantyClaims.forEach(wc => {
-          wc.items.forEach(it => {
-            if (it.productId === productId || (product && product.SKU && it.SKU === product.SKU)) {
-              list.push({
-                saleId: sale._id,
-                qty: it.quantity,
-                date: wc.createdAt,
-                reason: wc.reason || ''
-              });
-            }
-          });
-        });
-      }
-    });
-    return list.sort((a,b)=> new Date(b.date)-new Date(a.date));
-  }, [relatedSales, product, productId]);
-
-  // fetch product details whenever productId changes
-  useEffect(() => {
-    const fetchProduct = async () => {
-      setLoading(true);
-      try {
-        const res = await API.get(`/products/${productId}`, {  });
-        setProduct(res.data);
-      } catch (err) {
-        setError('Failed to load product info');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchProduct();
-  }, [productId]);
-
-  // when product changes, fetch sales and POs related to it
-  useEffect(() => {
-    if (!product) return;
-
-    const sku = product.SKU;
-    const fetchActivity = async () => {
-      try {
-        const salesRes = await API.get('/sales', {  });
-        const allSales = Array.isArray(salesRes.data) ? salesRes.data : [];
-        // filter by productId or SKU
-        const salesForProduct = allSales.filter(sale =>
-          Array.isArray(sale.items) &&
-          sale.items.some(it => it.productId === productId || (sku && it.SKU === sku))
-        );
-
-        // compute analytics and totals (including refunds & warranty)
-        let grossTotalSold = 0;
-        let grossTotalRevenue = 0;
-        let grossThisMonthRevenue = 0;
-        let grossPrevMonthRevenue = 0;
-        let totalRefundQty = 0;
-        let totalRefundAmount = 0;
-        let totalWarrantyQty = 0;
-        const now = new Date();
-        const startThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-        const startPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-
-        // First pass: gross revenue
-        salesForProduct.forEach(sale => {
-          const created = new Date(sale.createdAt);
-          sale.items.forEach(it => {
-            if (!(it.productId === productId || (sku && it.SKU === sku))) return;
-            const qty = Number(it.quantity) || 0;
-            const sub = Number(it.subtotal) || 0;
-            grossTotalSold += qty;
-            grossTotalRevenue += sub;
-            if (created >= startThisMonth) {
-              grossThisMonthRevenue += sub;
-            } else if (created >= startPrevMonth && created < startThisMonth) {
-              grossPrevMonthRevenue += sub;
-            }
-          });
-
-          // handle warranty claims (no revenue impact)
-          if (Array.isArray(sale.warrantyClaims)) {
-            sale.warrantyClaims.forEach(w => {
-              w.items.forEach(it => {
-                if (it.productId === productId || (sku && it.SKU === sku)) {
-                  totalWarrantyQty += Number(it.quantity) || 0;
-                }
-              });
-            });
-          }
-        });
-
-        // Second pass: refunds
-        salesForProduct.forEach(sale => {
-          if (Array.isArray(sale.refunds)) {
-            sale.refunds.forEach(r => {
-              const refDate = new Date(r.createdAt);
-              r.items.forEach(it => {
-                if (it.productId === productId || (sku && it.SKU === sku)) {
-                  const qty = Number(it.quantity) || 0;
-                  const amt = qty * (Number(it.perPiecePrice) || 0);
-                  totalRefundQty += qty;
-                  totalRefundAmount += amt;
-                  // subtract from monthly gross based on refund date
-                  if (refDate >= startThisMonth) {
-                    grossThisMonthRevenue -= amt;
-                  } else if (refDate >= startPrevMonth && refDate < startThisMonth) {
-                    grossPrevMonthRevenue -= amt;
-                  }
-                }
-              });
-            });
-          }
-        });
-
-        const totalRevenue = grossTotalRevenue - totalRefundAmount;
-        const thisMonthRevenue = grossThisMonthRevenue;
-        const prevMonthRevenue = grossPrevMonthRevenue;
-        const growthPercent = prevMonthRevenue > 0 ? Number((((thisMonthRevenue - prevMonthRevenue) / prevMonthRevenue) * 100).toFixed(2)) : 0;
-        setAnalytics({ totalSold: grossTotalSold, totalRevenue, growthPercent, thisMonthRevenue, prevMonthRevenue, totalRefundQty, totalRefundAmount, totalWarrantyQty });
-
-        salesForProduct.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-        // Keep every sale for charts/top customers/refunds; the Recent Sales card slices for display.
-        setRelatedSales(salesForProduct);
-      } catch (err) {
-        setAnalytics({ totalSold: 0, totalRevenue: 0, growthPercent: 0, thisMonthRevenue: 0, prevMonthRevenue: 0 });
-        setRelatedSales([]);
-      }
-
-      // fetch related purchase orders
-      try {
-        const poRes = await API.get('/purchase-orders', {  });
-        const list = Array.isArray(poRes.data) ? poRes.data : [];
-        const filtered = list.filter(po =>
-          Array.isArray(po.items) && po.items.some(it => it.itemCode === sku)
-        );
-        filtered.sort((a, b) => new Date(b.poDate) - new Date(a.poDate));
-        setRelatedPOs(filtered);
-      } catch (err) {
-        setRelatedPOs([]);
-      }
-    };
-
-    fetchActivity();
-  }, [product, productId]);
-
-  // update profile when sales or products are changed elsewhere (refunds, stock adjustments etc.)
-  useEffect(() => {
-    const handler = () => {
-      if (!productId) return;
-      (async () => {
-        try {
-          const res = await API.get(`/products/${productId}`, {  });
-          setProduct(res.data);
-        } catch (err) {
-          // silently ignore
-        }
-      })();
-    };
-    window.addEventListener('sales:changed', handler);
-    window.addEventListener('products:changed', handler);
-    return () => {
-      window.removeEventListener('sales:changed', handler);
-      window.removeEventListener('products:changed', handler);
-    };
-  }, [productId]);
-
-  if (loading) return <Typography>Loading...</Typography>;
-  if (error) return <Typography color="error">{error}</Typography>;
-  if (!product) return <Typography>No product found.</Typography>;
+  const stockColor = stock.isOut ? 'error' : stock.isLow ? 'warning' : 'success';
+  const stockLabel = stock.isOut ? 'Out of stock' : stock.isLow ? 'Low stock' : 'In stock';
+  const stockRatio = Math.min(100, (Math.max(stock.total, 0) / Math.max(stock.threshold * 3, 1)) * 100);
+  const growthIcon = stats.growth === null ? null : stats.growth > 0 ? <TrendingUpIcon fontSize="inherit" /> : stats.growth < 0 ? <TrendingDownIcon fontSize="inherit" /> : <TrendingFlatIcon fontSize="inherit" />;
+  const sku = String(product.SKU || '').trim();
+  const toneColor = { error: 'error.main', warning: 'warning.main', success: 'success.main', info: 'info.main' };
 
   return (
-    <Box sx={{ maxWidth: { xs: '100%', md: 1100 }, mx: 'auto', mt: 4, px: { xs:1, sm:2, md:0 } }}>
-      <Paper elevation={6} sx={{ p: { xs: 3, sm:4, md:6 }, borderRadius: 6, boxShadow: 8 }}>        <Grid container spacing={4}>
-          <Grid item xs={12} md={7}>
-            <Box>
-              <Typography variant="h4" fontWeight={700} color="primary" gutterBottom>{product.name}</Typography>
-              <Box sx={{ display: 'flex', gap: 2, mb: 2 }}>
-                <Chip label={product.category} color="primary" />
-                {product.color && <Chip label={product.color} color="secondary" />}
-                {product.subCategory && <Chip label={product.subCategory} color="info" />}
-              </Box>
-              <Divider sx={{ mb: 2 }} />
-              <Typography variant="body1" gutterBottom>Brand: <b>{product.brand}</b></Typography>
-              <Typography variant="body1" gutterBottom>Vendor: <b>{product.vendor}</b></Typography>
-              <Typography variant="body1" gutterBottom>SKU: <b>{product.SKU}</b></Typography>
-              {product.SKU && (
-                <Box sx={{ mt: 1, mb: 2, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1 }}>
-                  <img
-                    src={`https://barcode.tec-it.com/barcode.ashx?data=${encodeURIComponent(String(product.SKU).trim())}&code=Code128&translate-esc=on&unit=Fit&width=220&height=60&dpi=96`}
-                    alt={`Barcode ${product.SKU}`}
-                    style={{ maxWidth: '220px', width: '100%', height: 'auto', background: '#fff', border: '1px solid #e0e0e0', borderRadius: 4 }}
-                  />
-                  <Typography variant="caption" color="text.secondary">Scan this barcode in POS sale entry via SKU field</Typography>
-                </Box>
-              )}
-              <Typography variant="body1" gutterBottom>Color: <b>{product.color}</b></Typography>
-              <Typography variant="body1">Total Pieces: <b>{formatNum((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0) + (Number(product.losePieces)||0))}</b></Typography>
-              <Typography variant="body1">Stock Quantity: <b>Cartons: {formatNum(product.cartonQuantity)}, Loose: {formatNum(product.losePieces)}</b></Typography>
-              <Divider sx={{ my: 2 }} />
-
-              {(() => {
-                const cartonQuantity = Number(product.cartonQuantity) || 0;
-                const piecesPerCarton = Number(product.piecesPerCarton) || 0;
-                const losePieces = Number(product.losePieces) || 0;
-                const totalPieces = cartonQuantity * piecesPerCarton + losePieces;
-                const reorderLevel = Number(product.reorderLevel) || 0;
-                const isLow = isLowStock(totalPieces, piecesPerCarton, reorderLevel);
-                return isLow ? (
-                  <Alert severity="warning" sx={{ mb: 2 }}>
-                    Stock low: {formatNum(totalPieces)} pcs. {reorderLevel ? `Reorder level: ${formatNum(reorderLevel)}.` : ''}
-                  </Alert>
-                ) : null;
-              })()}
-              <Typography variant="body2">Carton Quantity: <b>{formatNum(product.cartonQuantity)}</b></Typography>
-              <Typography variant="body2">Pieces Per Carton: <b>{formatNum(product.piecesPerCarton)}</b></Typography>
-              <Typography variant="body2">Loose Pieces: <b>{formatNum(product.losePieces)}</b></Typography>
-              <Typography variant="body2">Cost Per Piece: <b>{currencyPrefix()}{formatNum(product.costPerPiece)}</b></Typography>
-              <Typography variant="body2">Cost Per Carton: <b>{currencyPrefix()}{formatNum((Number(product.piecesPerCarton)||0) * (Number(product.costPerPiece)||0))}</b></Typography>
-              <Typography variant="body2">Selling Per Piece: <b>{currencyPrefix()}{formatNum(product.sellingPerPiece)}</b></Typography>
-
-              <Divider sx={{ my: 2 }} />
-              <Typography variant="body2" color="success.main" fontWeight={600}>Per Piece Profit: <b>{currencyPrefix()}{formatNum((Number(product.sellingPerPiece)||0) - (Number(product.costPerPiece)||0))}</b></Typography>
-              <Typography variant="body2" color="success.main" fontWeight={600}>Total Unit Profit: <b>{currencyPrefix()}{formatNum((((Number(product.sellingPerPiece)||0) - (Number(product.costPerPiece)||0)) * (((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0)) + (Number(product.losePieces)||0))))}</b></Typography>
-              <Typography variant="body2" color="info.main" fontWeight={600}>Total Unit Cost: <b>{currencyPrefix()}{formatNum((Number(product.costPerPiece)||0) * (((Number(product.cartonQuantity)||0) * (Number(product.piecesPerCarton)||0)) + (Number(product.losePieces)||0)))}</b></Typography>
-              <Typography variant="body2">Date Added: <b>{new Date(product.dateAdded).toLocaleString()}</b></Typography>
-            </Box>
-          </Grid>
-          <Grid item xs={12} md={5}>
-            <Box sx={{ textAlign: 'center', position: 'relative' }}>
-              {product.image && (
-                <img src={product.image} alt={product.name} style={{ maxWidth: '100%', maxHeight: 320, borderRadius: 16, boxShadow: '0 4px 24px rgba(0,0,0,0.12)', width: 'auto', height: 'auto' }} />
-              )}
-            </Box>
-          </Grid>
-        </Grid>
-        {/* additional dashboard cards */}
-        <Grid container spacing={{ xs: 2, md: 4 }} sx={{ pt: 4 }}>
-          <Grid item xs={12} md={4}>
-            <Paper elevation={3} sx={{ p: 2, background: 'linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%)', borderRadius: 3 }}>
-              <Typography variant="h6" fontWeight={700} gutterBottom sx={{display:'flex',alignItems:'center',gap:1, color: darkMode ? 'white' : 'black'}}><AttachMoneyIcon fontSize="small" />Revenue Overview</Typography>
-              {analytics ? (
-                <>
-                  <Typography variant="body2">Total Revenue: <b>{currencyPrefix()}{formatNum(analytics.totalRevenue)}</b></Typography>
-                  {analytics.totalRefundAmount > 0 && (
-                    <Typography variant="body2" color="error">Refunded: {currencyPrefix()}{formatNum(analytics.totalRefundAmount)}</Typography>
-                  )}
-                  {analytics.totalWarrantyQty > 0 && (
-                    <Typography variant="body2" color="warning.main">Warranty Qty: {formatNum(analytics.totalWarrantyQty)}</Typography>
-                  )}
-                  <Typography variant="body2">Units Sold: <b>{formatNum(analytics.totalSold)}</b></Typography>
-                  <Typography variant="body2" sx={{ display:'flex', alignItems:'center', gap:1, color: analytics.growthPercent > 0 ? 'success.main' : analytics.growthPercent < 0 ? 'error.main' : 'text.secondary' }}>
-                    {growthLabel.startsWith('New:') ? <StarIcon fontSize="small" /> : analytics.growthPercent > 0 ? <TrendingUpIcon fontSize="small" /> : analytics.growthPercent < 0 ? <TrendingDownIcon fontSize="small" /> : <TrendingFlatIcon fontSize="small" />}
-                    Growth: <b>{growthLabel}</b>
-                  </Typography>
-                  <Box sx={{ mt: 2 }}>
-                    <Typography variant="caption">This month vs last</Typography>
-                    <LinearProgress variant="determinate" value={monthlyProgress} color={monthlyProgress >= 100 ? 'success' : monthlyProgress >= 50 ? 'warning' : 'error'} sx={{ height: 8, borderRadius: 4, mt: 1 }} />
-                    <Typography variant="caption">{monthlyProgress}%</Typography>
-                  </Box>
-                </>
-              ) : (
-                <Typography variant="body2" color="text.secondary">No revenue data</Typography>
-              )}
-            </Paper>
-          </Grid>
-          <Grid item xs={12} md={4}>
-            <Paper elevation={3} sx={{ p: 2, cursor: 'pointer', transition: 'box-shadow 0.3s', '&:hover': { boxShadow: 6 }, background: 'linear-gradient(135deg, #f3e5f5 0%, #ce93d8 100%)', borderRadius: 3 }} onClick={() => setActivityOpen(true)}>
-              <Typography variant="h6" fontWeight={700} gutterBottom sx={{display:'flex',alignItems:'center',gap:1, color: darkMode ? 'white' : 'black'}}><InventoryIcon fontSize="small" />Product Activity</Typography>
-              <Typography variant="subtitle2" sx={{ mb: 1 }}>Recent Sales</Typography>
-              {relatedSales.length > 0 ? relatedSales.slice(0, 3).map(sale => (
-                <Box key={sale._id} sx={{ mb: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Typography variant="body2">{String(sale.invoiceNumber || sale._id).slice(-6)}</Typography>
-                  <Typography variant="caption">{currencyPrefix()}{formatNum(sale.netAmount)}</Typography>
-                </Box>
-              )) : <Typography variant="body2" color="text.secondary">No Sales</Typography>}
-              <Divider sx={{ my: 1 }} />
-              <Typography variant="subtitle2" sx={{ mb: 1 }}>Recent POs</Typography>
-              {relatedPOs.length > 0 ? relatedPOs.slice(0, 3).map(po => (
-                <Box key={po._id || po.poNumber} sx={{ mb: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Typography variant="body2">{`PO ${po.poNumber}`}</Typography>
-                  <Typography variant="caption">{new Date(po.poDate).toLocaleDateString()}</Typography>
-                </Box>
-              )) : <Typography variant="body2" color="text.secondary">No POs</Typography>}
-              <Divider sx={{ my: 1 }} />
-              <Typography variant="caption" color="text.secondary">Click to view charts & full activity</Typography>
-            </Paper>
-          </Grid>
-          <Grid item xs={12} md={4}>
-            <Paper elevation={3} sx={{ p: 2, background: 'linear-gradient(135deg, #e8f5e8 0%, #a5d6a7 100%)', borderRadius: 3 }}>
-              <Typography variant="h6" fontWeight={700} gutterBottom sx={{display:'flex',alignItems:'center',gap:1, color: darkMode ? 'white' : 'black'}}><PeopleIcon fontSize="small" />Top Customers</Typography>
-              {topCustomers.length > 0 ? topCustomers.map(c => (
-                <Box key={c.name} sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
-                  <PeopleIcon sx={{ mr: 1 }} />
-                  <Typography variant="body2">{c.name}: {formatNum(c.quantity)} pcs, {currencyPrefix()}{formatNum(c.revenue)}</Typography>
-                </Box>
-              )) : <Typography variant="body2" color="text.secondary">No customers</Typography>}
-            </Paper>
-          </Grid>
-        </Grid>
-        {insights.length > 0 && (
-          <Paper elevation={3} sx={{ p: 2, mt: 4, background: 'linear-gradient(135deg, #fff3e0 0%, #ffcc02 100%)', borderRadius: 3 }}>
-            <Typography variant="h6" fontWeight={700} gutterBottom sx={{ color: darkMode ? 'white' : 'black' }}>Product Insights</Typography>
-            <ul>
-              {insights.map((i, idx) => (
-                <li key={idx}><Typography variant="body2">{i}</Typography></li>
-              ))}
-            </ul>
-          </Paper>
-        )}
-        {/* Activity dialog shows charts and detailed lists */}
-        <Dialog fullWidth maxWidth="md" fullScreen={isSm} open={activityOpen} onClose={() => setActivityOpen(false)}>
-          <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Box>
-              <Typography variant="h6" sx={{ color: darkMode ? 'white' : 'black' }}>Product Activity & Charts</Typography>
-              <Typography variant="body2" color="text.secondary">{product?.name}</Typography>
-            </Box>
-            <IconButton onClick={() => setActivityOpen(false)} size="small">
-              <CloseIcon />
-            </IconButton>
-          </DialogTitle>
-          <DialogContent dividers>
-            <Grid container spacing={2}>
-              <Grid item xs={12} md={7}>
-                <Paper sx={{ p: 2, background: 'linear-gradient(135deg, #f5f5f5 0%, #e0e0e0 100%)', borderRadius: 3 }} elevation={1}>
-                  <Typography variant="subtitle1" gutterBottom>PO vs Sales Trend (last 6 months)</Typography>
-                  {/* Legend */}
-                  <Box sx={{ display: 'flex', gap: 2, mb: 1 }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                      <Box sx={{ width: 12, height: 12, backgroundColor: '#667eea' }} />
-                      <Typography variant="caption">Sales Revenue</Typography>
-                    </Box>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                      <Box sx={{ width: 12, height: 12, backgroundColor: '#ff9800' }} />
-                      <Typography variant="caption">PO Value</Typography>
-                    </Box>
-                  </Box>
-                  {/* SVG grouped bar chart */}
-                  <Box sx={{ position: 'relative', height: 180 }}>
-                    <svg width="100%" height="160" viewBox="0 0 400 160">
-                      {(() => {
-                        const allValues = [...monthlyRevenue.map(m => m.revenue || 0), ...monthlyPOValue.map(m => m.value || 0)].filter(v => isFinite(v));
-                        const maxVal = allValues.length ? Math.max(...allValues, 1) : 1;
-                        const barWidth = 30;
-                        const groupWidth = 60;
-                        const startX = 20;
-                        return (<>
-                          {monthlyRevenue.map((m, i) => {
-                            const x = startX + i * groupWidth;
-                            const salesHeight = (Math.abs(m.revenue || 0) / maxVal) * 120;
-                            const poHeight = (Math.abs(monthlyPOValue[i]?.value || 0) / maxVal) * 120;
-                            return (
-                              <g key={m.key}>
-                                <rect x={x} y={140 - salesHeight} width={barWidth} height={salesHeight} fill="#667eea" title={`Sales: ${currencyPrefix()}${formatNum(m.revenue)}`} />
-                                <rect x={x + barWidth} y={140 - poHeight} width={barWidth} height={poHeight} fill="#ff9800" title={`PO: ${currencyPrefix()}${formatNum(monthlyPOValue[i]?.value || 0)}`} />
-                                <text x={x + barWidth} y={155} textAnchor="middle" fontSize="10">{m.label.split(' ')[0]}</text>
-                              </g>
-                            );
-                          })}
-                          {/* Y-axis max */}
-                          <text x="5" y="10" fontSize="10" fill="text.secondary">{currencyPrefix()}{formatNum(maxVal)}</text>
-                        </>);
-                      })()}
-                    </svg>
-                  </Box>
-                </Paper>
-              </Grid>
-              <Grid item xs={12} md={5}>
-                <Stack spacing={2}>
-                  <Paper sx={{ p: 2, background: 'linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%)', borderRadius: 3 }} elevation={1}>
-                    <Typography variant="subtitle1">Recent Sales</Typography>
-                    {relatedSales.length > 0 ? relatedSales.slice(0, 8).map(sale => (
-                      <Box key={sale._id} sx={{ display: 'flex', justifyContent: 'space-between', py: 0.5 }}>
-                        <Typography variant="body2">{String(sale.invoiceNumber || sale._id).slice(-8)}</Typography>
-                        <Button size="small" onClick={() => window.location.href = `/admin/sales-report?highlight=${encodeURIComponent(sale._id)}`}>Open</Button>
-                      </Box>
-                    )) : <Typography variant="body2" color="text.secondary">No sales available</Typography>}
-                  </Paper>
-                  <Paper sx={{ p: 2, background: 'linear-gradient(135deg, #f3e5f5 0%, #ce93d8 100%)', borderRadius: 3 }} elevation={1}>
-                    <Typography variant="subtitle1">Recent POs</Typography>
-                    {relatedPOs.length > 0 ? relatedPOs.slice(0, 8).map(po => (
-                      <Box key={po._id || po.poNumber} sx={{ display: 'flex', justifyContent: 'space-between', py: 0.5 }}>
-                        <Typography variant="body2">PO {po.poNumber}</Typography>
-                        <Button size="small" onClick={() => window.location.href = `/admin/purchases-report?highlight=${encodeURIComponent(po.poNumber)}`}>Open</Button>
-                      </Box>
-                    )) : <Typography variant="body2" color="text.secondary">No POs available</Typography>}
-                  </Paper>
-                  <Paper sx={{ p: 2, background: 'linear-gradient(135deg, #ffebee 0%, #ffcdd2 100%)', borderRadius: 3 }} elevation={1}>
-                    <Typography variant="subtitle1">Refunds</Typography>
-                    {refundEvents.length > 0 ? refundEvents.slice(0,8).map((r,i) => (
-                      <Box key={i} sx={{ display:'flex', justifyContent:'space-between', py:0.5 }}>
-                        <Typography variant="body2">{currencyPrefix()}{formatNum(r.amount)}</Typography>
-                        <Typography variant="caption">{new Date(r.date).toLocaleDateString()}</Typography>
-                      </Box>
-                    )) : <Typography variant="body2" color="text.secondary">No refunds</Typography>}
-                  </Paper>
-                  <Paper sx={{ p: 2, background: 'linear-gradient(135deg, #fff3e0 0%, #ffcc02 100%)', borderRadius: 3 }} elevation={1}>
-                    <Typography variant="subtitle1">Warranty Claims</Typography>
-                    {warrantyEvents.length > 0 ? warrantyEvents.slice(0,8).map((w,i) => (
-                      <Box key={i} sx={{ display:'flex', justifyContent:'space-between', py:0.5 }}>
-                        <Typography variant="body2">Qty {w.qty}</Typography>
-                        <Typography variant="caption">{new Date(w.date).toLocaleDateString()}</Typography>
-                      </Box>
-                    )) : <Typography variant="body2" color="text.secondary">No claims</Typography>}
-                  </Paper>
-                </Stack>
-              </Grid>
-            </Grid>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setActivityOpen(false)}>Close</Button>
-          </DialogActions>
-        </Dialog>
-        <Box sx={{ mt: 4, display: 'flex', justifyContent: 'space-between' }}>
-          <Button variant="outlined" color="primary" onClick={() => window.location.href = '/admin/products'}>Back to Product List</Button>
-          <Button variant="contained" color="primary">Sell Product</Button>
+    <Box sx={{ maxWidth: 1240, mx: 'auto', py: { xs: 1, md: 2 } }}>
+      {/* Header */}
+      <Button component={RouterLink} to="/admin/products" startIcon={<ArrowBackIcon />} sx={{ mb: 1.5, textTransform: 'none' }}>Products</Button>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', md: 'center' }, gap: 2, mb: 3, flexDirection: { xs: 'column', md: 'row' } }}>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="h4" component="h1" fontWeight={800} sx={{ letterSpacing: '-0.02em', fontSize: { xs: '1.6rem', sm: '2rem' }, overflowWrap: 'anywhere' }}>{product.name}</Typography>
+          <Stack direction="row" spacing={1} sx={{ mt: 1, flexWrap: 'wrap', rowGap: 1 }}>
+            <Chip size="small" color={stockColor} label={stockLabel} />
+            {product.category && <Chip size="small" variant="outlined" label={product.category} />}
+            {product.subCategory && <Chip size="small" variant="outlined" label={product.subCategory} />}
+            {product.color && <Chip size="small" variant="outlined" label={product.color} />}
+            {product.status && product.status !== 'active' && <Chip size="small" color="default" label={product.status === 'draft' ? 'Draft' : 'In trash'} />}
+          </Stack>
         </Box>
-      </Paper>
+        <Button variant="contained" startIcon={<PointOfSaleIcon />} onClick={() => navigate('/admin/sale-entry')} sx={{ textTransform: 'none', fontWeight: 600, borderRadius: 2, flexShrink: 0 }}>New sale</Button>
+      </Box>
+
+      {activityError && <Alert severity="warning" sx={{ mb: 2 }}>{activityError}</Alert>}
+
+      {/* Overview: image + details | stock | pricing */}
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', md: 'minmax(0,1.1fr) minmax(0,1fr)', lg: 'minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr)' }, gap: 2, mb: 2 }}>
+        <Section>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', sm: '160px minmax(0,1fr)' }, gap: 2 }}>
+            <Box sx={{ borderRadius: 2, overflow: 'hidden', bgcolor: alpha(theme.palette.text.primary, 0.04), aspectRatio: '1 / 1', display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', maxWidth: { xs: 220, sm: 'none' } }}>
+              {product.image && !imageFailed
+                ? <Box component="img" src={product.image} alt={product.name} onError={() => setImageFailed(true)} sx={{ width: '100%', height: '100%', objectFit: 'contain', bgcolor: '#fff' }} />
+                : <Stack alignItems="center" spacing={0.5} sx={{ color: 'text.disabled' }}><ImageNotSupportedOutlinedIcon /><Typography variant="caption">No image</Typography></Stack>}
+            </Box>
+            <Box sx={{ minWidth: 0 }}>
+              <Fact label="SKU" value={sku || '—'} strong />
+              <Fact label="Brand" value={product.brand || '—'} />
+              <Fact label="Vendor" value={product.vendor || '—'} />
+              <Fact label="Warranty" value={toNumber(product.warrantyMonths) ? `${product.warrantyMonths} months` : 'None'} />
+              <Fact label="Added" value={shortDate(product.dateAdded || product.createdAt)} />
+            </Box>
+          </Box>
+          {product.warehouseAddress && <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1.5 }}>Warehouse: {product.warehouseAddress}</Typography>}
+          {sku && (
+            <Box sx={{ mt: 2, pt: 2, borderTop: 1, borderColor: 'divider' }}>
+              <Box component="img" alt={`Barcode for ${sku}`}
+                src={`https://barcode.tec-it.com/barcode.ashx?data=${encodeURIComponent(sku)}&code=Code128&translate-esc=on&unit=Fit&width=220&height=60&dpi=96`}
+                sx={{ display: 'block', maxWidth: 220, width: '100%', bgcolor: '#fff', p: 0.5, borderRadius: 1 }} />
+              <Typography variant="caption" color="text.secondary">Scan at the point of sale to add this product</Typography>
+            </Box>
+          )}
+        </Section>
+
+        <Section title="Stock" action={<Chip size="small" color={stockColor} variant="outlined" label={stockLabel} />}>
+          <Typography sx={{ fontWeight: 800, fontSize: '2.1rem', lineHeight: 1.1 }}>{count(stock.total)}<Typography component="span" color="text.secondary" sx={{ fontWeight: 600, fontSize: '1rem' }}> pcs</Typography></Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            {stock.piecesPerCarton > 0 ? `${count(stock.cartons)} cartons + ${count(stock.loose)} loose` : 'Sold by the piece'}
+          </Typography>
+          <LinearProgress variant="determinate" value={stockRatio} color={stockColor} sx={{ height: 8, borderRadius: 4, mb: 0.5 }} />
+          <Typography variant="caption" color="text.secondary">Low-stock level: {count(stock.threshold)} pcs{stock.reorderLevel ? ' (reorder level)' : stock.piecesPerCarton ? ' (one carton)' : ''}</Typography>
+          <Divider sx={{ my: 1.5 }} />
+          <Fact label="Pieces per carton" value={stock.piecesPerCarton ? count(stock.piecesPerCarton) : '—'} />
+          <Fact label="Stock value at cost" value={money(pricing.stockAtCost)} />
+          <Fact label="Stock value at selling price" value={money(pricing.stockAtPrice)} />
+          <Fact label="Potential profit on stock" value={money(pricing.potentialProfit)} strong color={pricing.potentialProfit >= 0 ? 'success.main' : 'error.main'} />
+        </Section>
+
+        <Section title="Pricing" sx={{ gridColumn: { md: '1 / -1', lg: 'auto' } }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 1.5, mb: 1.5 }}>
+            <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: alpha(theme.palette.text.primary, 0.04) }}>
+              <Typography variant="caption" color="text.secondary">Cost / piece</Typography>
+              <Typography fontWeight={800} sx={{ whiteSpace: 'nowrap' }}>{money(pricing.cost)}</Typography>
+            </Box>
+            <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: alpha(theme.palette.primary.main, 0.08) }}>
+              <Typography variant="caption" color="text.secondary">Selling / piece</Typography>
+              <Typography fontWeight={800} color="primary.main" sx={{ whiteSpace: 'nowrap' }}>{money(pricing.price)}</Typography>
+            </Box>
+          </Box>
+          <Fact label="Profit / piece" value={money(pricing.profit)} strong color={pricing.profit >= 0 ? 'success.main' : 'error.main'} />
+          <Fact label="Margin (of selling price)" value={percent(pricing.margin)} />
+          <Fact label="Markup (on cost)" value={percent(pricing.markup)} />
+          {stock.piecesPerCarton > 0 && <>
+            <Divider sx={{ my: 1 }} />
+            <Fact label="Cost / carton" value={money(pricing.costPerCarton)} />
+            <Fact label="Selling / carton" value={money(pricing.pricePerCarton)} />
+          </>}
+        </Section>
+      </Box>
+
+      {/* Sales performance */}
+      <Typography variant="h6" fontWeight={700} sx={{ mt: 3, mb: 1.5 }}>Sales performance</Typography>
+      {activityLoading ? <Box sx={{ display: 'grid', placeItems: 'center', py: 6 }}><CircularProgress size={28} /></Box> : (
+        <>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0,1fr))', md: 'repeat(3, minmax(0,1fr))', lg: 'repeat(6, minmax(0,1fr))' }, gap: 1.5, mb: 2 }}>
+            <Kpi label="Net revenue" value={money(stats.netRevenue)} hint={stats.refundedAmount ? `${money(stats.refundedAmount)} refunded` : 'After discounts'} />
+            <Kpi label="Units sold (net)" value={count(stats.netUnits)} hint={stats.refundedUnits ? `${count(stats.unitsSold)} sold − ${count(stats.refundedUnits)} refunded` : 'No refunds'} />
+            <Kpi label="This month" value={money(stats.thisMonthRevenue)} hint={`Last month ${money(stats.prevMonthRevenue)}`} />
+            <Kpi
+              label="vs last month"
+              value={<Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>{growthIcon}{stats.growth === null ? (stats.thisMonthRevenue > 0 ? 'New' : '—') : `${stats.growth > 0 ? '+' : ''}${stats.growth.toFixed(1)}%`}</Box>}
+              color={stats.growth === null ? 'text.primary' : stats.growth > 0 ? 'success.main' : stats.growth < 0 ? 'error.main' : 'text.primary'}
+              hint="Net sales growth"
+            />
+            <Kpi label="Avg. selling price" value={stats.averagePrice === null ? '—' : money(stats.averagePrice)} hint={`List price ${money(pricing.price)}`} />
+            <Kpi label="Refunds / warranty" value={`${count(stats.refundedUnits)} / ${count(stats.warrantyUnits)}`} hint={stats.unitsSold ? `${percent(stats.refundRate)} refunded` : 'pcs'} color={stats.refundRate >= 5 ? 'warning.main' : 'text.primary'} />
+          </Box>
+
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', md: 'minmax(0,1.6fr) minmax(0,1fr)' }, gap: 2, mb: 2 }}>
+            <Section title="Last 6 months">
+              <TrendChart months={chartMonths} />
+            </Section>
+            <Section title="Top customers">
+              {stats.topCustomers.length === 0 ? <Typography variant="body2" color="text.secondary">No customer sales yet.</Typography> : (
+                <Stack spacing={1.5}>
+                  {stats.topCustomers.map((customer) => (
+                    <Box key={customer.name}>
+                      <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1, alignItems: 'center' }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                          <Avatar sx={{ width: 28, height: 28, fontSize: 13, bgcolor: alpha(theme.palette.primary.main, 0.15), color: 'primary.main' }}>{customer.name[0]?.toUpperCase()}</Avatar>
+                          <Typography variant="body2" fontWeight={600} noWrap>{customer.name}</Typography>
+                        </Box>
+                        <Typography variant="body2" fontWeight={700} sx={{ whiteSpace: 'nowrap' }}>{money(customer.revenue)}</Typography>
+                      </Box>
+                      <Typography variant="caption" color="text.secondary" sx={{ pl: 4.5 }}>{count(customer.quantity)} pcs · {customer.orders} {customer.orders === 1 ? 'order' : 'orders'}</Typography>
+                    </Box>
+                  ))}
+                </Stack>
+              )}
+            </Section>
+          </Box>
+
+          {insights.length > 0 && (
+            <Section title={<Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}><LightbulbOutlinedIcon fontSize="small" color="warning" />Insights</Box>} sx={{ mb: 2 }}>
+              <Stack spacing={1}>
+                {insights.map((insight) => (
+                  <Box key={insight.text} sx={{ display: 'flex', gap: 1.25, alignItems: 'flex-start' }}>
+                    <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: toneColor[insight.tone], mt: '7px', flexShrink: 0 }} />
+                    <Typography variant="body2">{insight.text}</Typography>
+                  </Box>
+                ))}
+              </Stack>
+            </Section>
+          )}
+
+          {/* Activity */}
+          <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden' }}>
+            <Tabs value={tab} onChange={(_event, value) => setTab(value)} variant="scrollable" allowScrollButtonsMobile sx={{ borderBottom: 1, borderColor: 'divider', px: 1 }}>
+              <Tab value="sales" label={`Sales (${stats.recent.length})`} sx={{ textTransform: 'none', fontWeight: 600 }} />
+              <Tab value="purchases" label={`Purchases (${purchases.length})`} sx={{ textTransform: 'none', fontWeight: 600 }} />
+              <Tab value="returns" label={`Refunds & warranty (${stats.refunds.length + stats.warranty.length})`} sx={{ textTransform: 'none', fontWeight: 600 }} />
+            </Tabs>
+            <TableContainer sx={{ maxHeight: 440 }}>
+              {tab === 'sales' && (
+                <Table size="small" stickyHeader sx={{ minWidth: 560 }}>
+                  <TableHead><TableRow sx={{ '& th': { fontWeight: 700, color: 'text.secondary', bgcolor: 'background.paper' } }}>
+                    <TableCell>Date</TableCell><TableCell>Invoice</TableCell><TableCell>Customer</TableCell><TableCell align="right">Qty</TableCell><TableCell align="right">Amount (this product)</TableCell>
+                  </TableRow></TableHead>
+                  <TableBody>
+                    {stats.recent.slice(0, 50).map((sale) => (
+                      <TableRow key={sale.id} hover>
+                        <TableCell sx={{ whiteSpace: 'nowrap', color: 'text.secondary' }}>{shortDate(sale.date)}</TableCell>
+                        <TableCell><Link component={RouterLink} to={`/admin/sales-report?highlight=${encodeURIComponent(sale.id)}`} underline="hover" fontWeight={600}>#{String(sale.invoice).slice(-8)}</Link></TableCell>
+                        <TableCell>{sale.customer}</TableCell>
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{count(sale.qty)}{sale.refundedQty ? <Typography component="span" variant="caption" color="error.main"> (−{count(sale.refundedQty)})</Typography> : null}</TableCell>
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{money(sale.amount)}</TableCell>
+                      </TableRow>
+                    ))}
+                    {stats.recent.length === 0 && <EmptyRow colSpan={5} text="No sales of this product yet." />}
+                  </TableBody>
+                </Table>
+              )}
+              {tab === 'purchases' && (
+                <Table size="small" stickyHeader sx={{ minWidth: 560 }}>
+                  <TableHead><TableRow sx={{ '& th': { fontWeight: 700, color: 'text.secondary', bgcolor: 'background.paper' } }}>
+                    <TableCell>Date</TableCell><TableCell>PO</TableCell><TableCell>Status</TableCell><TableCell align="right">Qty</TableCell><TableCell align="right">Amount</TableCell>
+                  </TableRow></TableHead>
+                  <TableBody>
+                    {purchases.slice(0, 50).map((po, index) => (
+                      <TableRow key={`${po.id}-${index}`} hover>
+                        <TableCell sx={{ whiteSpace: 'nowrap', color: 'text.secondary' }}>{shortDate(po.date)}</TableCell>
+                        <TableCell><Link component={RouterLink} to={`/admin/purchases-report?highlight=${encodeURIComponent(po.poNumber || '')}`} underline="hover" fontWeight={600}>{po.poNumber || '—'}</Link></TableCell>
+                        <TableCell><Chip size="small" variant="outlined" label={po.status} color={po.status === 'Received' ? 'success' : 'default'} /></TableCell>
+                        <TableCell align="right">{count(po.qty)}</TableCell>
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{money(po.amount)}</TableCell>
+                      </TableRow>
+                    ))}
+                    {purchases.length === 0 && <EmptyRow colSpan={5} text="No purchase orders for this product." />}
+                  </TableBody>
+                </Table>
+              )}
+              {tab === 'returns' && (
+                <Table size="small" stickyHeader sx={{ minWidth: 560 }}>
+                  <TableHead><TableRow sx={{ '& th': { fontWeight: 700, color: 'text.secondary', bgcolor: 'background.paper' } }}>
+                    <TableCell>Date</TableCell><TableCell>Type</TableCell><TableCell>Invoice</TableCell><TableCell align="right">Qty</TableCell><TableCell align="right">Amount</TableCell><TableCell>Reason</TableCell>
+                  </TableRow></TableHead>
+                  <TableBody>
+                    {[...stats.refunds.map((r) => ({ ...r, type: 'Refund' })), ...stats.warranty.map((w) => ({ ...w, type: 'Warranty' }))]
+                      .sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 50).map((event, index) => (
+                        <TableRow key={`${event.type}-${event.saleId}-${index}`} hover>
+                          <TableCell sx={{ whiteSpace: 'nowrap', color: 'text.secondary' }}>{shortDate(event.date)}</TableCell>
+                          <TableCell><Chip size="small" label={event.type} color={event.type === 'Refund' ? 'error' : 'warning'} variant="outlined" /></TableCell>
+                          <TableCell>#{String(event.invoice).slice(-8)}</TableCell>
+                          <TableCell align="right">{count(event.qty)}</TableCell>
+                          <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{event.type === 'Refund' ? money(event.amount) : '—'}</TableCell>
+                          <TableCell sx={{ color: 'text.secondary' }}>{event.reason || '—'}</TableCell>
+                        </TableRow>
+                      ))}
+                    {stats.refunds.length + stats.warranty.length === 0 && <EmptyRow colSpan={6} text="No refunds or warranty claims for this product." />}
+                  </TableBody>
+                </Table>
+              )}
+            </TableContainer>
+            {((tab === 'sales' && stats.recent.length > 50) || (tab === 'purchases' && purchases.length > 50)) && (
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', p: 1.5, borderTop: 1, borderColor: 'divider' }}>
+                Showing the latest 50. Totals above include all of them.
+              </Typography>
+            )}
+          </Paper>
+        </>
+      )}
+
+      {!product.image && !sku && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 2, color: 'text.secondary' }}>
+          <Inventory2OutlinedIcon fontSize="small" />
+          <Typography variant="caption">Add an image and SKU to this product to show its picture and barcode here.</Typography>
+        </Box>
+      )}
     </Box>
   );
 };

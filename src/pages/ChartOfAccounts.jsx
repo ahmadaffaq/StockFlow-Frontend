@@ -11,6 +11,8 @@ import SearchIcon from '@mui/icons-material/Search';
 import AccountTreeIcon from '@mui/icons-material/AccountTree';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import { currencyPrefix } from '../utils/businessProfile';
+import { downloadReportPdf, pdfDate, pdfMoney } from '../utils/reportPdf';
+import DownloadPdfButton from '../components/DownloadPdfButton';
 
 const ChartOfAccounts = () => {
   const { darkMode } = useDarkMode();
@@ -69,6 +71,44 @@ const ChartOfAccounts = () => {
     a.code?.includes(searchQuery)
   );
 
+  // PDF: accounts grouped by type, each group with its subtotal.
+  const downloadPdf = () => {
+    const groupOf = (type) => {
+      const t = String(type || '').toLowerCase();
+      if (t.includes('asset')) return 'Assets';
+      if (t.includes('liabilit')) return 'Liabilities';
+      if (t.includes('equity')) return 'Equity';
+      if (t.includes('income') || t.includes('revenue')) return 'Income';
+      if (t.includes('expense')) return 'Expenses';
+      return 'Other accounts';
+    };
+    const order = ['Assets', 'Liabilities', 'Equity', 'Income', 'Expenses', 'Other accounts'];
+    const rows = [...filteredAccounts].sort((a, b) => String(a.code || '').localeCompare(String(b.code || ''), undefined, { numeric: true }));
+    const groups = order
+      .map((name) => ({ name, accounts: rows.filter((account) => groupOf(account.type) === name) }))
+      .filter((group) => group.accounts.length);
+    const total = (name) => groups.find((group) => group.name === name)?.accounts.reduce((sum, account) => sum + (Number(account.balance) || 0), 0) || 0;
+    downloadReportPdf({
+      title: 'Chart of Accounts',
+      subtitle: searchQuery.trim() ? `Filtered by "${searchQuery.trim()}"` : `As of ${pdfDate(new Date())}`,
+      summary: [
+        { label: 'Accounts', value: String(rows.length) },
+        { label: 'Total assets', value: pdfMoney(total('Assets')) },
+        { label: 'Total liabilities', value: pdfMoney(total('Liabilities')) },
+        { label: 'Total equity', value: pdfMoney(total('Equity')) },
+      ],
+      sections: groups.map((group) => ({
+        heading: group.name,
+        head: ['Code', 'Account name', 'Type', 'Current balance'],
+        body: group.accounts.map((account) => [account.code || '-', account.name || '-', account.type || '-', pdfMoney(account.balance)]),
+        foot: ['', `Total ${group.name.toLowerCase()}`, '', pdfMoney(group.accounts.reduce((sum, account) => sum + (Number(account.balance) || 0), 0))],
+        money: [3],
+        widths: { 0: 22, 2: 32 },
+      })),
+      fileName: 'chart-of-accounts',
+    });
+  };
+
   const getAccountTypeColor = (type) => {
     const normalized = type?.toLowerCase();
     if (normalized?.includes('asset')) return 'success';
@@ -81,11 +121,14 @@ const ChartOfAccounts = () => {
 
   return (
     <Box sx={{ p: { xs: 1, md: 3 } }}>
-      <Box sx={{ mb: 4 }}>
-        <Typography variant="h4" sx={{ fontWeight: 700, color: 'primary.main', display: 'flex', alignItems: 'center', gap: 1.5 }}>
-          <AccountTreeIcon sx={{ fontSize: 40 }} /> Chart of Accounts
-        </Typography>
-        <Typography variant="body2" color="text.secondary">Master list of all general ledger accounts</Typography>
+      <Box sx={{ mb: 4, display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, flexWrap: 'wrap', gap: 2 }}>
+        <Box>
+          <Typography variant="h4" sx={{ fontWeight: 700, color: 'primary.main', display: 'flex', alignItems: 'center', gap: 1.5, fontSize: { xs: '1.75rem', sm: '2.125rem' } }}>
+            <AccountTreeIcon sx={{ fontSize: { xs: 32, sm: 40 } }} /> Chart of Accounts
+          </Typography>
+          <Typography variant="body2" color="text.secondary">Master list of all general ledger accounts</Typography>
+        </Box>
+        <DownloadPdfButton onDownload={downloadPdf} disabled={loading || Boolean(error) || !filteredAccounts.length} />
       </Box>
 
       <Grid container spacing={3} sx={{ mb: 4 }}>

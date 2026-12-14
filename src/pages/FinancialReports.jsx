@@ -6,10 +6,8 @@ import {
 } from '@mui/material';
 import API from '../api/api';
 import BarChartIcon from '@mui/icons-material/BarChart';
-import PrintIcon from '@mui/icons-material/Print';
-import FileDownloadIcon from '@mui/icons-material/FileDownload';
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import { downloadReportPdf, pdfDate, pdfMoney } from '../utils/reportPdf';
+import DownloadPdfButton from '../components/DownloadPdfButton';
 import { roundMoney, startOfLocalDay, endOfLocalDay } from '../utils/money';
 import { currencyPrefix } from '../utils/businessProfile';
 
@@ -56,50 +54,86 @@ const FinancialReports = () => {
     setTabValue(newValue);
   };
 
+  // One professional PDF per tab (see utils/reportPdf.js).
   const exportReportPdf = () => {
     if (!reportData) return;
-    const doc = new jsPDF();
-    const title = ['Trial Balance', 'Profit and Loss', 'Balance Sheet'][tabValue];
-    doc.setFontSize(16);
-    doc.text(title, 14, 16);
-    doc.setFontSize(9);
-    doc.text(`Generated ${new Date().toLocaleString()}`, 14, 23);
+    const amount = (value) => Number(value) || 0;
     if (tabValue === 0) {
       const accounts = Array.isArray(reportData) ? reportData : reportData.accounts || [];
       let debitTotal = 0;
       let creditTotal = 0;
-      const body = accounts.map(account => {
-        const balance = Number(account.balance) || 0;
+      const body = accounts.map((account) => {
+        const balance = amount(account.balance);
         const normalDebit = isDebitNormal(account.category);
         const debit = normalDebit ? Math.max(balance, 0) : Math.max(-balance, 0);
         const credit = normalDebit ? Math.max(-balance, 0) : Math.max(balance, 0);
         debitTotal = roundMoney(debitTotal + debit);
         creditTotal = roundMoney(creditTotal + credit);
-        return [account.code || '-', account.name || '-', account.category || '-',
-          debit.toFixed(2), credit.toFixed(2)];
+        return [account.code || '-', account.name || '-', account.category || '-', debit ? pdfMoney(debit) : '', credit ? pdfMoney(credit) : ''];
       });
-      body.push(['', 'TOTAL', '', debitTotal.toFixed(2), creditTotal.toFixed(2)]);
-      doc.autoTable({ startY: 30, head: [['Code', 'Account', 'Category', 'Debit', 'Credit']], body });
+      const balanced = roundMoney(debitTotal - creditTotal) === 0;
+      downloadReportPdf({
+        title: 'Trial Balance',
+        subtitle: `As of ${pdfDate(new Date())}`,
+        summary: [
+          { label: 'Total debit', value: pdfMoney(debitTotal) },
+          { label: 'Total credit', value: pdfMoney(creditTotal) },
+          { label: balanced ? 'Status' : 'Difference', value: balanced ? 'Balanced' : pdfMoney(debitTotal - creditTotal), tone: balanced ? 'good' : 'bad' },
+        ],
+        sections: [{
+          head: ['Code', 'Account', 'Category', 'Debit', 'Credit'],
+          body,
+          foot: ['', 'Total', '', pdfMoney(debitTotal), pdfMoney(creditTotal)],
+          money: [3, 4],
+          widths: { 0: 20, 2: 30 },
+        }],
+        fileName: 'trial-balance',
+      });
     } else if (tabValue === 1) {
-      const body = [
-        ...(reportData.income || []).map(item => [item.name, 'Income', (Number(item.balance) || 0).toFixed(2)]),
-        ['Total Income', '', (Number(reportData.totalIncome) || 0).toFixed(2)],
-        ...(reportData.expenses || []).map(item => [item.name, 'Expense', (Number(item.balance) || 0).toFixed(2)]),
-        ['Total Expenses', '', (Number(reportData.totalExpenses) || 0).toFixed(2)],
-        ['Net Profit / Loss', '', (Number(reportData.netProfit) || 0).toFixed(2)],
-      ];
-      doc.autoTable({ startY: 30, head: [['Account', 'Type', 'Amount']], body });
+      const income = reportData.income || [];
+      const expenses = reportData.expenses || [];
+      const net = amount(reportData.netProfit);
+      downloadReportPdf({
+        title: 'Profit & Loss',
+        subtitle: startDate || endDate
+          ? `${startDate ? pdfDate(`${startDate}T00:00:00`) : 'Beginning'} to ${endDate ? pdfDate(`${endDate}T00:00:00`) : 'today'}`
+          : `For the period ended ${pdfDate(new Date())}`,
+        summary: [
+          { label: 'Total income', value: pdfMoney(reportData.totalIncome) },
+          { label: 'Total expenses', value: pdfMoney(reportData.totalExpenses) },
+          { label: net >= 0 ? 'Net profit' : 'Net loss', value: pdfMoney(Math.abs(net)), tone: net >= 0 ? 'good' : 'bad' },
+        ],
+        sections: [
+          { heading: 'Income', head: ['Account', 'Amount'], body: income.map((item) => [item.name || '-', pdfMoney(item.balance)]), foot: ['Total income', pdfMoney(reportData.totalIncome)], money: [1] },
+          { heading: 'Expenses', head: ['Account', 'Amount'], body: expenses.map((item) => [item.name || '-', pdfMoney(item.balance)]), foot: ['Total expenses', pdfMoney(reportData.totalExpenses)], money: [1] },
+          { heading: 'Result', head: ['', 'Amount'], body: [['Total income', pdfMoney(reportData.totalIncome)], ['Less: total expenses', pdfMoney(reportData.totalExpenses)]], foot: [net >= 0 ? 'Net profit' : 'Net loss', pdfMoney(Math.abs(net))], money: [1] },
+        ],
+        fileName: 'profit-and-loss',
+      });
     } else {
-      const body = [
-        ...(reportData.assets || []).map(item => [item.name, 'Asset', (Number(item.balance) || 0).toFixed(2)]),
-        ...(reportData.liabilities || []).map(item => [item.name, 'Liability', (Number(item.balance) || 0).toFixed(2)]),
-        ...(reportData.equity || []).map(item => [item.name, 'Equity', (Number(item.balance) || 0).toFixed(2)]),
-      ];
-      doc.autoTable({ startY: 30, head: [['Account', 'Type', 'Balance']], body });
-      const y = (doc.lastAutoTable?.finalY || 35) + 8;
-      doc.text(`Assets: ${Number(reportData.totalAssets || 0).toFixed(2)} | Liabilities: ${Number(reportData.totalLiabilities || 0).toFixed(2)} | Equity & liabilities: ${(Number(reportData.totalEquity || 0) + Number(reportData.totalLiabilities || 0)).toFixed(2)}`, 14, y);
+      const totalAssets = amount(reportData.totalAssets);
+      const liabilitiesAndEquity = roundMoney(amount(reportData.totalLiabilities) + amount(reportData.totalEquity));
+      const balanced = reportData.isBalanced ?? roundMoney(totalAssets - liabilitiesAndEquity) === 0;
+      const section = (heading, items, totalLabel, total) => ({
+        heading, head: ['Account', 'Balance'], body: (items || []).map((item) => [item.name || '-', pdfMoney(item.balance)]), foot: [totalLabel, pdfMoney(total)], money: [1],
+      });
+      downloadReportPdf({
+        title: 'Balance Sheet',
+        subtitle: `As of ${pdfDate(new Date())}`,
+        summary: [
+          { label: 'Total assets', value: pdfMoney(totalAssets) },
+          { label: 'Liabilities + equity', value: pdfMoney(liabilitiesAndEquity) },
+          { label: 'Status', value: balanced ? 'Balanced' : 'Does not balance', tone: balanced ? 'good' : 'bad' },
+        ],
+        sections: [
+          section('Assets', reportData.assets, 'Total assets', totalAssets),
+          section('Liabilities', reportData.liabilities, 'Total liabilities', reportData.totalLiabilities),
+          section('Equity', reportData.equity, 'Total equity', reportData.totalEquity),
+          { heading: 'Check', head: ['', 'Amount'], body: [['Total liabilities', pdfMoney(reportData.totalLiabilities)], ['Total equity', pdfMoney(reportData.totalEquity)]], foot: ['Total liabilities and equity', pdfMoney(liabilitiesAndEquity)], money: [1] },
+        ],
+        fileName: 'balance-sheet',
+      });
     }
-    doc.save(`${title.toLowerCase().replaceAll(' ', '-')}.pdf`);
   };
 
   const renderTrialBalance = () => {
@@ -252,8 +286,7 @@ const FinancialReports = () => {
             <TextField type="date" size="small" label="From" value={startDate} onChange={event => setStartDate(event.target.value)} InputLabelProps={{ shrink: true }} />
             <TextField type="date" size="small" label="To" value={endDate} onChange={event => setEndDate(event.target.value)} InputLabelProps={{ shrink: true }} />
           </>}
-          <Button variant="outlined" startIcon={<PrintIcon />} onClick={() => window.print()}>Print</Button>
-          <Button variant="outlined" startIcon={<FileDownloadIcon />} onClick={exportReportPdf} disabled={!reportData}>Export PDF</Button>
+          <DownloadPdfButton onDownload={exportReportPdf} disabled={loading || Boolean(error) || !reportData} />
         </Box>
       </Box>
 

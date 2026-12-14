@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useCallback } from 'react';
-import { Drawer, List, ListItem, ListItemIcon, ListItemText, Toolbar, Collapse, ListItemButton, Box, IconButton, Tooltip, useMediaQuery } from '@mui/material';
+import { Drawer, List, ListItem, ListItemIcon, ListItemText, Toolbar, Collapse, ListItemButton, Box, Typography, IconButton, Tooltip, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useLocation } from 'react-router-dom';
 import DashboardIcon from '@mui/icons-material/Dashboard';
@@ -14,8 +14,9 @@ import AssessmentIcon from '@mui/icons-material/Assessment';
 import MoneyOffIcon from '@mui/icons-material/MoneyOff';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
-import MenuIcon from '@mui/icons-material/Menu';
 import CloseIcon from '@mui/icons-material/Close';
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import { Link } from 'react-router-dom';
 import ListIcon from '@mui/icons-material/List';
 import ExitToAppIcon from '@mui/icons-material/ExitToApp';
@@ -117,7 +118,7 @@ const AdminSidebar = ({ user, handleLogout }) => {
 
   const linkProps = useMemo(() => isMobile ? { onClick: handleDrawerToggle } : {}, [isMobile, handleDrawerToggle]);
 
-  const showLabels = useMemo(() => sidebarOpen || (isMobile && mobileVisible && mobileExpanded), [sidebarOpen, isMobile, mobileVisible, mobileExpanded]);
+  const showLabels = useMemo(() => sidebarOpen || (isMobile && mobileVisible), [sidebarOpen, isMobile, mobileVisible]);
 
   React.useEffect(() => {
     const handler = () => {
@@ -166,27 +167,41 @@ const AdminSidebar = ({ user, handleLogout }) => {
         onClose={handleDrawerToggle}
         ModalProps={{ keepMounted: true }}
         sx={{
-          width: isMobile ? (mobileVisible ? (mobileExpanded ? drawerWidth : closedWidth) : closedWidth) : (sidebarOpen ? drawerWidth : closedWidth),
+          width: isMobile ? drawerWidth : (sidebarOpen ? drawerWidth : closedWidth),
           flexShrink: 0,
           transition: 'width 0.3s ease',
           [`& .MuiDrawer-paper`]: {
-            width: isMobile ? (mobileVisible ? (mobileExpanded ? drawerWidth : closedWidth) : closedWidth) : (sidebarOpen ? drawerWidth : closedWidth),
+            width: isMobile ? drawerWidth : (sidebarOpen ? drawerWidth : closedWidth),
             boxSizing: 'border-box',
             transition: 'width 0.3s ease',
-            overflow: 'visible',
+            overflowX: 'hidden',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            scrollbarWidth: 'thin',
+            '&::-webkit-scrollbar': { width: 6 },
+            '&::-webkit-scrollbar-thumb': { backgroundColor: 'rgba(128,128,128,0.4)', borderRadius: 3 },
           },
         }}
       >
       <Toolbar />
       <List>
-        {/* Toggle Button */}
-        <ListItem disablePadding>
-          <ListItemButton sx={{ pl: 1.5, justifyContent: 'center' }} onClick={handleToggleClick}>
-            <ListItemIcon sx={{ ...iconTextStyle, justifyContent: 'center' }}>
-              {sidebarOpen ? <CloseIcon /> : <MenuIcon />}
-            </ListItemIcon>
-          </ListItemButton>
-        </ListItem>
+        {/* Menu header: title + close on phones, collapse/expand arrow on desktop */}
+        {isMobile ? (
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 2, py: 1, mb: 0.5, borderBottom: 1, borderColor: 'divider' }}>
+            <Typography variant="subtitle1" fontWeight={700}>Menu</Typography>
+            <IconButton onClick={handleDrawerToggle} aria-label="Close menu" size="small" sx={{ bgcolor: 'action.hover' }}>
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          </Box>
+        ) : (
+          <Box sx={{ display: 'flex', justifyContent: sidebarOpen ? 'flex-end' : 'center', px: 1, py: 0.75 }}>
+            <Tooltip title={sidebarOpen ? 'Collapse menu' : 'Expand menu'} placement="right">
+              <IconButton onClick={handleToggleClick} aria-label={sidebarOpen ? 'Collapse menu' : 'Expand menu'} size="small" sx={{ border: 1, borderColor: 'divider', width: 32, height: 32 }}>
+                {sidebarOpen ? <ChevronLeftIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
+              </IconButton>
+            </Tooltip>
+          </Box>
+        )}
 
         {/* Dashboard */}
         <Tooltip title={!sidebarOpen ? "Dashboard" : ""} placement="right">

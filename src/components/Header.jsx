@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import API from '../api/api';
-import { AppBar, Toolbar, IconButton, Box, Button, Switch, Badge, Menu, MenuItem, ListItemText, Typography, useMediaQuery } from '@mui/material';
+import { AppBar, Toolbar, IconButton, Box, Button, Badge, Menu, MenuItem, ListItemText, Typography, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import Brightness4Icon from '@mui/icons-material/Brightness4';
 import Brightness7Icon from '@mui/icons-material/Brightness7';
@@ -557,10 +557,14 @@ const Header = ({ darkMode = false, setDarkMode = () => {}, user, handleLogout }
           </>
         )}
 
-        <IconButton color="inherit" onClick={() => setDarkMode(!darkMode)}>
+        <IconButton
+          color="inherit"
+          onClick={() => setDarkMode(!darkMode)}
+          aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+          title={darkMode ? 'Light mode' : 'Dark mode'}
+        >
           {darkMode ? <Brightness7Icon /> : <Brightness4Icon />}
         </IconButton>
-        <Switch checked={darkMode} onChange={() => setDarkMode(!darkMode)} color="default" />
       </Toolbar>
     </AppBar>
   );
