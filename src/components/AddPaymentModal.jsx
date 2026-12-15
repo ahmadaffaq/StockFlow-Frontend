@@ -10,6 +10,7 @@ import { toNumber, roundMoney, moneyEquals, saleNetAmount } from '../utils/money
 import SaveIcon from '@mui/icons-material/Save';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import { currencyPrefix } from '../utils/businessProfile';
+import { isRecordId } from '../utils/receivables';
 
 const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
   const [loading, setLoading] = useState(false);
@@ -31,7 +32,7 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
     setFetchingInvoices(true);
     setError(null);
     try {
-      const hasValidId = customer._id && /^[0-9a-fA-F]{24}$/.test(customer._id);
+      const hasValidId = isRecordId(customer._id);
       const res = await API.get(`/sales${hasValidId ? `?customerId=${customer._id}` : ''}`);
       const rawSales = Array.isArray(res.data) ? res.data : [];
 
@@ -69,6 +70,28 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
       // Sort chronological (oldest first)
       unpaid.sort((a, b) => new Date(a.date || a.createdAt) - new Date(b.date || b.createdAt));
 
+      // Registered customer: only invoices linked to them are on their ledger.
+      // Credit already on the ledger (payments not applied to an invoice)
+      // settles the oldest invoices first, so no more than the balance can be
+      // collected.
+      let open = unpaid;
+      const balanceKnown = customer.balance !== undefined || customer.remainingBalance !== undefined;
+      if (hasValidId && !preselectedInvoice) {
+        const linked = unpaid.filter(s => String(s.customerId?._id || s.customerId || '') === String(customer._id));
+        if (linked.length) {
+          open = linked;
+          if (balanceKnown) {
+            const balance = Math.max(0, toNumber(customer.balance ?? customer.remainingBalance));
+            let credit = roundMoney(linked.reduce((sum, inv) => sum + inv.remainingBalance, 0) - balance);
+            open = linked.map(inv => {
+              const applied = Math.max(0, Math.min(credit, inv.remainingBalance));
+              credit = roundMoney(credit - applied);
+              return { ...inv, remainingBalance: roundMoney(inv.remainingBalance - applied) };
+            }).filter(inv => inv.remainingBalance > 0);
+          }
+        }
+      }
+
       // If preselected invoice is passed, show ONLY this invoice in the outstanding list
       if (preselectedInvoice) {
         const selected = unpaid.find(inv => String(inv._id) === String(preselectedInvoice._id));
@@ -92,7 +115,7 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
         }
       }
 
-      setInvoices(unpaid);
+      setInvoices(open);
     } catch (e) {
       console.error('Failed to fetch unpaid invoices:', e);
       setError('Could not load customer outstanding invoices.');
@@ -152,11 +175,20 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
     });
   }, [invoices, formData.amount]);
 
-  // Only the part of the payment that settles outstanding invoices is recorded; any excess is
-  // NOT recorded (no customer-credit handling here) and is shown to the user.
+  // The payment settles open invoices first. For a registered customer, any
+  // part of the balance not on an invoice (opening balance, adjustments) can be
+  // paid "on account" straight to the ledger. Anything above the balance is not
+  // recorded and is shown to the user.
   const totalOutstanding = roundMoney(invoices.reduce((sum, inv) => sum + inv.remainingBalance, 0));
-  const amountToRecord = Math.min(roundMoney(formData.amount), totalOutstanding);
-  const excessAmount = Math.max(0, roundMoney(roundMoney(formData.amount) - totalOutstanding));
+  const enteredAmount = roundMoney(formData.amount);
+  const invoicePart = Math.min(enteredAmount, totalOutstanding);
+  const isRegistered = isRecordId(customer?._id) && !preselectedInvoice;
+  const ledgerBalance = Math.max(0, toNumber(customer?.balance ?? customer?.remainingBalance));
+  const onAccountRoom = isRegistered ? Math.max(0, roundMoney(ledgerBalance - totalOutstanding)) : 0;
+  const onAccountAmount = Math.min(Math.max(0, roundMoney(enteredAmount - invoicePart)), onAccountRoom);
+  const amountToRecord = roundMoney(invoicePart + onAccountAmount);
+  const excessAmount = Math.max(0, roundMoney(enteredAmount - amountToRecord));
+  const maxCollectable = roundMoney(totalOutstanding + onAccountRoom);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -192,34 +224,18 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
         });
       }
 
-      // 2. Process POST to customer's ledger ONLY if they are a registered formal customer (valid 24-char hex ObjectId)
-      const isValidObjectId = /^[0-9a-fA-F]{24}$/.test(customer?._id);
-
-      if (isValidObjectId) {
-        let paymentRecorded = false;
-        // Try GET /customers/:customerId/payments endpoint first
-        try {
-          await API.post(`/customers/${customer._id}/payments`, {
-            amount: amountToRecord,
-            date: formData.date,
-            notes: formData.notes || `FIFO Payment Allocation. Settled invoices: ${settledList.map(s => s.invoiceNumber).join(', ')}`,
-            paymentMethod: formData.paymentMethod
-          });
-          paymentRecorded = true;
-        } catch (err) {
-          console.log('Formal payments endpoint not found, trying fallback payment endpoint');
-        }
-
-        if (!paymentRecorded) {
-          // Fallback to general payment endpoint
-          await API.post('/customers/payment', {
-            customerId: customer._id,
-            amount: amountToRecord,
-            paymentMethod: formData.paymentMethod,
-            date: formData.date,
-            notes: formData.notes
-          });
-        }
+      // Each invoice update above is also posted to the registered customer's
+      // ledger by the server. Only the part not applied to any invoice is
+      // recorded as a separate ledger payment, so nothing is counted twice.
+      if (onAccountAmount > 0) {
+        const ledgerMethod = { JazzCash: 'Jazzcash', EasyPaisa: 'Easypaisa' }[formData.paymentMethod] || formData.paymentMethod;
+        await API.post('/customers/payment', {
+          customerId: customer._id,
+          amount: onAccountAmount,
+          paymentMethod: ledgerMethod,
+          note: formData.notes || 'Payment on account'
+        });
+        settledList.push({ invoiceNumber: null, allocated: onAccountAmount, status: 'On account' });
       }
 
       // Display Success Summary
@@ -230,7 +246,7 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
       });
     } catch (e) {
       console.error(e);
-      setError(e.response?.data?.error || e.response?.data?.message || 'Failed to process payment allocation. Note: Only registered customers can receive payments.');
+      setError(e.response?.data?.error || e.response?.data?.message || 'Could not record this payment. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -245,11 +261,11 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
             Payment Recorded Successfully!
           </Typography>
           <Typography variant="body1" color="text.secondary" sx={{ mb: 3 }}>
-            A total of <strong>{currencyPrefix()}{successSummary.total.toLocaleString()}</strong> has been allocated across invoices.
+            A total of <strong>{currencyPrefix()}{successSummary.total.toLocaleString()}</strong> has been recorded.
           </Typography>
           {successSummary.excess > 0 && (
             <Alert severity="warning" sx={{ mb: 3, textAlign: 'left' }}>
-              {currencyPrefix()}{successSummary.excess.toLocaleString()} was more than the outstanding balance and was NOT recorded.
+              {currencyPrefix()}{successSummary.excess.toLocaleString()} was more than the customer owes and was NOT recorded.
             </Alert>
           )}
 
@@ -261,7 +277,7 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                 {successSummary.settled.map((item, idx) => (
                   <Box key={idx} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Typography variant="body2">Invoice #{item.invoiceNumber}</Typography>
+                    <Typography variant="body2">{item.invoiceNumber ? `Invoice #${item.invoiceNumber}` : 'Opening balance / on account'}</Typography>
                     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
                       <Typography variant="caption" color="text.secondary">
                         {currencyPrefix()}{item.allocated.toLocaleString()}
@@ -303,7 +319,7 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
             <Box>
               <Typography variant="caption" color="text.secondary">Current Dues</Typography>
               <Typography variant="h5" color="error.main" sx={{ fontWeight: 700 }}>
-                {currencyPrefix()}{(customer?.remainingBalance || 0).toLocaleString()}
+                {currencyPrefix()}{toNumber(customer?.balance ?? customer?.remainingBalance).toLocaleString()}
               </Typography>
             </Box>
             {preselectedInvoice && (
@@ -372,15 +388,24 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
           <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1 }}>
             Outstanding Invoices & FIFO Allocation Preview
           </Typography>
-          {excessAmount > 0 && invoices.length > 0 && (
+          {excessAmount > 0 && (
             <Alert severity="warning" sx={{ mb: 2 }}>
-              The amount is {currencyPrefix()}{excessAmount.toLocaleString()} more than the total outstanding ({currencyPrefix()}{totalOutstanding.toLocaleString()}). Only {currencyPrefix()}{amountToRecord.toLocaleString()} will be recorded; the excess will NOT be recorded.
+              The amount is {currencyPrefix()}{excessAmount.toLocaleString()} more than this customer owes ({currencyPrefix()}{maxCollectable.toLocaleString()}). Only {currencyPrefix()}{amountToRecord.toLocaleString()} will be recorded.
+            </Alert>
+          )}
+          {onAccountAmount > 0 && (
+            <Alert severity="info" sx={{ mb: 2 }}>
+              {currencyPrefix()}{onAccountAmount.toLocaleString()} will be recorded on account against the opening balance (not tied to an invoice).
             </Alert>
           )}
           {fetchingInvoices ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', p: 3 }}><CircularProgress size={24} /></Box>
-          ) : invoices.length === 0 ? (
-            <Alert severity="info" sx={{ mb: 2 }}>No outstanding unpaid invoices found for this customer.</Alert>
+          ) : invoices.length === 0 && onAccountAmount > 0 ? null : invoices.length === 0 ? (
+            <Alert severity="info" sx={{ mb: 2 }}>
+              {onAccountRoom > 0
+                ? `No open invoices. Up to ${currencyPrefix()}${onAccountRoom.toLocaleString()} can be received on account against the opening balance.`
+                : 'No outstanding unpaid invoices found for this customer.'}
+            </Alert>
           ) : (
             <TableContainer component={Paper} sx={{ maxHeight: 250, mb: 2 }}>
               <Table stickyHeader size="small">
@@ -440,7 +465,7 @@ const AddPaymentModal = ({ open, onClose, customer, preselectedInvoice }) => {
             variant="contained"
             color="primary"
             startIcon={<SaveIcon />}
-            disabled={loading || invoices.length === 0}
+            disabled={loading || amountToRecord <= 0}
           >
             {loading ? 'Processing...' : 'Record Payment'}
           </Button>

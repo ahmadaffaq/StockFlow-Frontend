@@ -30,7 +30,8 @@ import API from '../api/api';
 import { toNumber, roundMoney, localDateKey } from '../utils/money';
 import { useDarkMode } from '../context/DarkModeContext';
 import { fetchProducts } from '../redux/productsSlice';
-import { currencyPrefix } from '../utils/businessProfile';
+import { currencyPrefix, getCurrencyCode } from '../utils/businessProfile';
+import { poPrefix } from '../utils/purchaseStats';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -40,6 +41,8 @@ const PAYMENT_METHOD_OPTIONS = ['Bank Transfer', 'Cheque', 'Cash Payment'];
 const DEFAULT_DELIVERY_METHODS = ['Courier', 'In-house transport'];
 const DEFAULT_PURCHASE_TYPES = ['Local', 'International'];
 const DEFAULT_CURRENCY = ['PKR', 'DOLLAR', 'YAN'];
+// "PKR" is the stored value for the business's own currency (see utils/purchaseStats.js).
+const CURRENCY_LABELS = { PKR: () => `${getCurrencyCode()} (your currency)`, DOLLAR: () => 'US Dollar ($)', YAN: () => 'Chinese Yuan (¥)' };
 
 const DEFAULT_CATEGORIES = [
   'Electronics', 'Clothing', 'Home Appliances', 'Books', 'Other',
@@ -1383,7 +1386,7 @@ const AdminPurchaseOrder = () => {
               <Box sx={{ textAlign: { xs: 'center', sm: 'right' }, width: { xs: '100%', sm: 'auto' } }}>
                 <Typography variant="overline" color="text.secondary">Grand Total</Typography>
                 <Typography variant="h5" sx={{ fontWeight: 700, fontSize: { xs: '1.25rem', sm: '1.5rem' } }}>
-                  {totals.grandTotal.toFixed(2)} {form.currency}
+                  {poPrefix(form)}{totals.grandTotal.toFixed(2)}
                 </Typography>
               </Box>
             </Box>
@@ -1875,7 +1878,7 @@ const AdminPurchaseOrder = () => {
                   <FormControl fullWidth>
                     <InputLabel>Currency</InputLabel>
                     <Select name="currency" value={form.currency} label="Currency" onChange={handleChange}>
-                      {DEFAULT_CURRENCY.map((c) => <MenuItem key={c} value={c}>{c}</MenuItem>)}
+                      {DEFAULT_CURRENCY.map((c) => <MenuItem key={c} value={c}>{CURRENCY_LABELS[c] ? CURRENCY_LABELS[c]() : c}</MenuItem>)}
                     </Select>
                   </FormControl>
                 </Grid>

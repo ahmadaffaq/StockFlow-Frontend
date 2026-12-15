@@ -170,6 +170,8 @@ function AppContent() {
             <Route path="general-ledger/reports" element={<FeatureRoute feature="accounting" home="/admin"><FinancialReports /></FeatureRoute>} />
             <Route path="business/profile" element={<BusinessProfile />} />
             <Route path="business/audit-logs" element={<BusinessAuditLogs />} />
+            {/* Unknown admin address: back to the overview instead of a blank page. */}
+            <Route path="*" element={<Navigate to="/admin" replace />} />
           </Route>
           <Route path="/seller/*" element={isSeller ? <SellerDashboard darkMode={darkMode} setDarkMode={setDarkMode} user={user} handleLogout={handleLogout} /> : <Login /> }>
             <Route index element={<SellerHome />} />

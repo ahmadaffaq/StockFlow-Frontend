@@ -15,7 +15,7 @@ const SOFT = [245, 248, 252];
 const MARGIN = 14;
 
 // The PDF fonts have no non-breaking space glyph in every viewer; use a plain space.
-const pdfText = (value) => String(value ?? '').replace(/ /g, ' ');
+const pdfText = (value) => String(value ?? '').replace(/\u00a0/g, ' ');
 
 // "Rs. 1,234.50" in the business currency, always two decimals.
 export const pdfMoney = (value) => {

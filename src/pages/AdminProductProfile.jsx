@@ -186,7 +186,7 @@ const AdminProductProfile = () => {
   const toneColor = { error: 'error.main', warning: 'warning.main', success: 'success.main', info: 'info.main' };
 
   return (
-    <Box sx={{ maxWidth: 1240, mx: 'auto', py: { xs: 1, md: 2 } }}>
+    <Box sx={{ width: '100%', py: { xs: 1, md: 2 } }}>
       {/* Header */}
       <Button component={RouterLink} to="/admin/products" startIcon={<ArrowBackIcon />} sx={{ mb: 1.5, textTransform: 'none' }}>Products</Button>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', md: 'center' }, gap: 2, mb: 3, flexDirection: { xs: 'column', md: 'row' } }}>

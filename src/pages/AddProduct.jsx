@@ -37,14 +37,16 @@ import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import * as XLSX from 'xlsx';
 import API from '../api/api';
+
+const NEW_VENDOR = '__add_new_vendor__';
 import { currencyPrefix } from '../utils/businessProfile';
 import { useDarkMode } from '../context/DarkModeContext';
 
 const defaultCategories = [
   'Wall Light',
-  'Cilling Light',
+  'Ceiling Light',
   'Electrical Equipment',
-  'Brakers',
+  'Breakers',
   'Volt Meter'
 ];
 
@@ -135,7 +137,28 @@ const AddProduct = ({ onCategoryAdded }) => {
   }, []);
 
   const handleChange = e => {
+    // "Add new vendor" in the vendor list opens a quick form instead of selecting.
+    if (e.target.name === 'vendor' && e.target.value === NEW_VENDOR) {
+      setNewVendor({ open: true, name: '', phone: '', saving: false, error: '' });
+      return;
+    }
     setForm({ ...form, [e.target.name]: e.target.value });
+  };
+
+  // A new business has no vendors yet; let them add one without leaving this form.
+  const [newVendor, setNewVendor] = useState({ open: false, name: '', phone: '', saving: false, error: '' });
+  const saveNewVendor = async () => {
+    const name = newVendor.name.trim();
+    if (!name) return;
+    setNewVendor((current) => ({ ...current, saving: true, error: '' }));
+    try {
+      const res = await API.post('/vendors', { vendorName: name, companyName: name, phone: newVendor.phone.trim() || undefined });
+      setVendors((current) => [...current, res.data]);
+      setForm((current) => ({ ...current, vendor: res.data.companyName || res.data.vendorName || name }));
+      setNewVendor({ open: false, name: '', phone: '', saving: false, error: '' });
+    } catch (error) {
+      setNewVendor((current) => ({ ...current, saving: false, error: error.response?.data?.message || 'Could not add the vendor.' }));
+    }
   };
 
   const handleImageChange = e => {
@@ -788,6 +811,7 @@ const AddProduct = ({ onCategoryAdded }) => {
                                 {vendor.companyName || vendor.vendorName}
                               </MenuItem>
                             ))}
+                            <MenuItem value={NEW_VENDOR} sx={{ color: 'primary.main', fontWeight: 600 }}>+ Add new vendor</MenuItem>
                           </TextField>
                         </Grid>
                         <Grid item xs={12} md={6}>
@@ -1048,6 +1072,20 @@ const AddProduct = ({ onCategoryAdded }) => {
             </form>
           </Paper>
         </Box>
+
+        <Dialog open={newVendor.open} onClose={() => !newVendor.saving && setNewVendor((current) => ({ ...current, open: false }))} maxWidth="xs" fullWidth>
+          <DialogTitle>Add new vendor</DialogTitle>
+          <DialogContent>
+            {newVendor.error && <Alert severity="error" sx={{ mb: 2 }}>{newVendor.error}</Alert>}
+            <TextField label="Vendor / company name" value={newVendor.name} onChange={(e) => setNewVendor((current) => ({ ...current, name: e.target.value }))} fullWidth autoFocus required sx={{ mt: 1, mb: 2 }} />
+            <TextField label="Phone (optional)" value={newVendor.phone} onChange={(e) => setNewVendor((current) => ({ ...current, phone: e.target.value }))} fullWidth />
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>You can add the address and other details later on the Vendors page.</Typography>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setNewVendor((current) => ({ ...current, open: false }))} disabled={newVendor.saving}>Cancel</Button>
+            <Button onClick={saveNewVendor} variant="contained" disabled={newVendor.saving || !newVendor.name.trim()}>{newVendor.saving ? 'Adding…' : 'Add vendor'}</Button>
+          </DialogActions>
+        </Dialog>
 
         <Dialog open={addCatOpen} onClose={() => setAddCatOpen(false)}>
           <DialogTitle>Add New Category</DialogTitle>

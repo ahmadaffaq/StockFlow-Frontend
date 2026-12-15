@@ -104,14 +104,14 @@ export const currencyPrefix = () => {
   const known = CURRENCIES.find((currency) => currency.code === code);
   const prefix = known ? known.prefix : code;
   // Symbols touch the number ($1,200, €1,200); codes and "Rs." keep a space.
-  return /[A-Za-z.]$/.test(prefix) ? `${prefix} ` : prefix;
+  return /[A-Za-z.]$/.test(prefix) ? `${prefix}\u00a0` : prefix;
 };
 
 // Prefix for any currency code (platform console shows many businesses at once).
 export const prefixForCurrency = (code) => {
   const upper = String(code || DEFAULT_CURRENCY).toUpperCase();
   const prefix = CURRENCIES.find((currency) => currency.code === upper)?.prefix || upper;
-  return /[A-Za-z.]$/.test(prefix) ? `${prefix} ` : prefix;
+  return /[A-Za-z.]$/.test(prefix) ? `${prefix}\u00a0` : prefix;
 };
 
 // Amount with the business currency, e.g. formatMoney(1200) -> "Rs. 1,200".

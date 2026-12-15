@@ -1,483 +1,368 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Box, Typography, Paper, Grid, Table, TableBody, TableCell, TableContainer,
-  TableHead, TableRow, Chip, IconButton, Button, CircularProgress, Alert,
-  TableSortLabel, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Tooltip
+  Alert, Box, Button, Chip, Divider, Grid, IconButton, InputAdornment, Paper, Skeleton, Table, TableBody, TableCell,
+  TableContainer, TableFooter, TableHead, TablePagination, TableRow, TableSortLabel, TextField, Tooltip, Typography,
+  useMediaQuery, MenuItem,
 } from '@mui/material';
-import { useDarkMode } from '../context/DarkModeContext';
-import API from '../api/api';
+import { useTheme } from '@mui/material/styles';
 import { useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
-import VisibilityIcon from '@mui/icons-material/Visibility';
-import WarningAmberIcon from '@mui/icons-material/WarningAmber';
-import FileDownloadIcon from '@mui/icons-material/FileDownload';
+import SearchIcon from '@mui/icons-material/Search';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
+import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
+import AddCardOutlinedIcon from '@mui/icons-material/AddCardOutlined';
 import MoneyOffIcon from '@mui/icons-material/MoneyOff';
-import { toNumber, roundMoney, saleNetAmount, salePaidAmount, saleDueAmount } from '../utils/money';
-import { currencyPrefix } from '../utils/businessProfile';
+import PersonAddAltOutlinedIcon from '@mui/icons-material/PersonAddAltOutlined';
+import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
+import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
+import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
+import FunctionsOutlinedIcon from '@mui/icons-material/FunctionsOutlined';
+import AddPaymentModal from '../components/AddPaymentModal';
+import DownloadPdfButton from '../components/DownloadPdfButton';
+import useReceivablesData from '../components/receivables/useReceivablesData';
+import { WriteOffDialog, RegisterCustomerDialog } from '../components/receivables/ReceivableDialogs';
+import { StatCard, CustomerCell, RiskChip, AgingBar, bucketColor } from '../components/receivables/ReceivableUi';
+import { hasStaffPermission } from '../utils/staffPermissions';
+import { AGING_BUCKETS, buildReceivables, summarizeReceivables } from '../utils/receivables';
+import { formatMoney } from '../utils/businessProfile';
+import { localDateKey } from '../utils/money';
+import { downloadReportPdf, pdfMoney } from '../utils/reportPdf';
+
+const RISK_ORDER = { High: 4, Medium: 3, Review: 2, Low: 1 };
+
+const sortValue = (row, key) => {
+  if (key === 'name') return row.name.toLowerCase();
+  if (key === 'risk') return RISK_ORDER[row.risk] || 0;
+  if (key === 'oldestDays') return row.oldestDays ?? -1;
+  if (key in row.aging) return row.aging[key];
+  return row[key] ?? 0;
+};
+
+const daysText = (days) => (days === null ? '—' : days === 0 ? 'Not yet due' : `${days} day${days === 1 ? '' : 's'}`);
 
 const OutstandingBalances = () => {
   const authUser = useSelector((state) => state.auth.user);
-  const { darkMode } = useDarkMode();
   const navigate = useNavigate();
-  const [data, setData] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [sortConfig, setSortConfig] = useState({ key: 'remainingBalance', direction: 'desc' });
-  const [writeOffTarget, setWriteOffTarget] = useState(null);
-  const [writeOffAmount, setWriteOffAmount] = useState('');
-  const [writeOffReason, setWriteOffReason] = useState('');
-  const [writeOffSaving, setWriteOffSaving] = useState(false);
-  const [writeOffError, setWriteOffError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [registerTarget, setRegisterTarget] = useState(null);
-  const [registerContact, setRegisterContact] = useState('');
-  const [registerSaving, setRegisterSaving] = useState(false);
-  const [registerError, setRegisterError] = useState('');
-  const isAdmin = authUser?.role === 'admin';
+  const theme = useTheme();
+  const isPhone = useMediaQuery(theme.breakpoints.down('md'));
+  const canAddPayment = hasStaffPermission(authUser, 'customerLedger', 'create');
+  const { customers, sales, sellers, loading, error, warning, reload, isAdmin } = useReceivablesData(authUser);
 
-  const fetchOutstanding = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      let formalCustomers = [];
-      try {
-        const res = await API.get('/customers');
-        formalCustomers = Array.isArray(res.data) ? res.data : [];
-      } catch (e) {
-        try {
-          const res = await API.get('/customers/outstanding');
-          formalCustomers = Array.isArray(res.data) ? res.data : [];
-        } catch (fallbackError) {
-          console.error('Could not load registered customers:', fallbackError);
-        }
-      }
+  const [sellerId, setSellerId] = useState('all');
+  const [search, setSearch] = useState('');
+  const [bucket, setBucket] = useState(null);
+  const [sort, setSort] = useState({ key: 'receivable', direction: 'desc' });
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(25);
+  const [paymentFor, setPaymentFor] = useState(null);
+  const [writeOffFor, setWriteOffFor] = useState(null);
+  const [registerFor, setRegisterFor] = useState(null);
+  const [notice, setNotice] = useState(null);
 
-      // Fetch sales data to compute days overdue & support aggregation fallback
-      let allSales = [];
-      try {
-        const salesRes = await API.get('/sales');
-        allSales = Array.isArray(salesRes.data) ? salesRes.data : [];
-      } catch (err) {
-        console.error('Failed to fetch sales for overdue computation:', err);
-      }
+  const rows = useMemo(
+    () => buildReceivables({ customers, sales, sellerId: isAdmin ? sellerId : 'all', onlyWithSales: !isAdmin })
+      .filter((row) => row.receivable > 0),
+    [customers, sales, sellerId, isAdmin],
+  );
+  const summary = useMemo(() => summarizeReceivables(rows), [rows]);
 
-      const isStaff = authUser?.role === 'staff';
-      if (isStaff) {
-        const ownCustomerKeys = new Set(allSales.flatMap(s => [
-          String(s.customerId?._id || s.customerId || ''),
-          String(s.customerName || s.customer?.name || '').trim().toLowerCase(),
-        ]));
-        formalCustomers = formalCustomers.filter(c => ownCustomerKeys.has(String(c._id)) || ownCustomerKeys.has(String(c.name || '').trim().toLowerCase()));
-      }
-
-      // Map of customer ID to oldest unpaid invoice date
-      const today = new Date();
-      const oldestUnpaidMap = {};
-      allSales.forEach(s => {
-        const status = (s.paymentStatus || '').toLowerCase();
-        // Only invoices with money still owing; age from the due date when present.
-        const isUnpaid = status !== 'paid' && status !== 'clear' && saleDueAmount(s) > 0;
-        if (isUnpaid) {
-          const custId = String(s.customerId?._id || s.customerId || s.customerName);
-          const invoiceDate = new Date(s.dueDate ?? s.date ?? s.createdAt);
-          if (Number.isNaN(invoiceDate.getTime())) return;
-          if (!oldestUnpaidMap[custId] || invoiceDate < oldestUnpaidMap[custId]) {
-            oldestUnpaidMap[custId] = invoiceDate;
-          }
-        }
-      });
-
-      // Dynamically merge formal outstanding balances and derived outstanding balances from sales
-      const map = {};
-
-      // 1. Initialize map with formal outstanding customers
-      formalCustomers.forEach(c => {
-        const idStr = String(c._id);
-        map[idStr] = {
-          _id: c._id,
-          name: c.name,
-          contact: c.contact || '',
-          totalPurchases: toNumber(c.totalPurchases),
-          totalPaid: toNumber(c.totalPaid),
-          remainingBalance: toNumber(c.currentBalance ?? c.remainingBalance ?? c.previousDue ?? 0),
-          isFormal: true
-        };
-      });
-
-      // 2. Aggregate sales
-      allSales.forEach(s => {
-        const name = s.customerName || s.customer?.name || 'Unknown';
-        const contact = s.customerContact || s.customer?.phone || s.customerPhone || '';
-        const idObj = s.customerId?._id || s.customerId;
-
-        let key = null;
-        if (idObj) {
-          key = String(idObj);
-        } else {
-          // Check if formal name matches
-          const matched = formalCustomers.find(fc => fc.name?.toLowerCase() === name.toLowerCase());
-          if (matched) {
-            key = String(matched._id);
-          } else {
-            key = name;
-          }
-        }
-
-        if (!map[key]) {
-          map[key] = {
-            _id: key,
-            name,
-            contact,
-            totalPurchases: 0,
-            totalPaid: 0,
-            remainingBalance: 0
-          };
-        }
-
-        if (map[key].isFormal) return;
-
-        const net = saleNetAmount(s);
-        const paid = salePaidAmount(s);
-
-        map[key].totalPurchases = roundMoney(map[key].totalPurchases + net);
-        map[key].totalPaid = roundMoney(map[key].totalPaid + paid);
-        map[key].remainingBalance = roundMoney(map[key].remainingBalance + (net - paid));
-      });
-
-      // Filter to only keep customers with positive outstanding balance
-      let finalData = Object.values(map).filter(c => c.remainingBalance > 0);
-
-      // Map days overdue onto the dataset
-      finalData = finalData.map(c => {
-        const oldestDate = oldestUnpaidMap[String(c._id)] || oldestUnpaidMap[String(c.name)];
-        let daysOverdue = 0;
-        if (oldestDate) {
-          const timeDiff = today - oldestDate;
-          daysOverdue = Math.max(0, Math.floor(timeDiff / (1000 * 60 * 60 * 24)));
-        }
-        return {
-          ...c,
-          daysOverdue
-        };
-      });
-
-      setData(finalData);
-    } catch (e) {
-      console.error('Fetch Outstanding Error:', e);
-      setError(e.response?.data?.message || 'Failed to fetch outstanding balances');
-    } finally {
-      setLoading(false);
-    }
-  }, [authUser]);
-
-  useEffect(() => {
-    fetchOutstanding();
-  }, [fetchOutstanding]);
-
-  const openWriteOff = (customer) => {
-    setWriteOffTarget(customer);
-    setWriteOffAmount(String(Math.max(0, Number(customer.remainingBalance) || 0)));
-    setWriteOffReason('');
-    setWriteOffError('');
-  };
-
-  const submitWriteOff = async () => {
-    if (!writeOffTarget) return;
-    setWriteOffSaving(true);
-    setWriteOffError('');
-    try {
-      await API.post(`/customers/${writeOffTarget._id}/bad-debt-writeoff`, {
-        amount: Number(writeOffAmount),
-        reason: writeOffReason.trim(),
-      });
-      setWriteOffTarget(null);
-      setNotice('Bad debt written off. Customer balance and accounting were updated.');
-      await fetchOutstanding();
-    } catch (requestError) {
-      setWriteOffError(requestError.response?.data?.message || 'Could not write off this balance.');
-    } finally {
-      setWriteOffSaving(false);
-    }
-  };
-
-  const openRegisterCustomer = (customer) => {
-    setRegisterTarget(customer);
-    setRegisterContact(customer.contact || '');
-    setRegisterError('');
-  };
-
-  const submitRegisterCustomer = async () => {
-    if (!registerTarget || !registerContact.trim()) return;
-    setRegisterSaving(true);
-    setRegisterError('');
-    try {
-      await API.post('/customers', {
-        name: registerTarget.name,
-        contact: registerContact.trim(),
-        currentBalance: Number(registerTarget.remainingBalance) || 0,
-        totalPurchases: Number(registerTarget.totalPurchases) || 0,
-        totalPaid: Number(registerTarget.totalPaid) || 0,
-      });
-      setRegisterTarget(null);
-      setNotice('Customer registered with the existing outstanding balance. You can now write it off.');
-      await fetchOutstanding();
-    } catch (requestError) {
-      setRegisterError(requestError.response?.data?.message || 'Could not register this customer.');
-    } finally {
-      setRegisterSaving(false);
-    }
-  };
-
-  // Calculations
-  const totalOutstanding = useMemo(() => {
-    return data.reduce((sum, c) => sum + (c.remainingBalance || 0), 0);
-  }, [data]);
-
-  const averageBalanceDue = useMemo(() => {
-    if (data.length === 0) return 0;
-    return totalOutstanding / data.length;
-  }, [data, totalOutstanding]);
-
-  // Dynamic sorting logic
-  const handleRequestSort = (key) => {
-    const isAsc = sortConfig.key === key && sortConfig.direction === 'asc';
-    setSortConfig({ key, direction: isAsc ? 'desc' : 'asc' });
-  };
-
-  const sortedData = useMemo(() => {
-    const sortableItems = [...data];
-    if (sortConfig.key) {
-      sortableItems.sort((a, b) => {
-        let valA = a[sortConfig.key];
-        let valB = b[sortConfig.key];
-
-        // Handle undefined or null values gracefully
-        if (valA === undefined || valA === null) valA = 0;
-        if (valB === undefined || valB === null) valB = 0;
-
-        if (typeof valA === 'string') {
-          return sortConfig.direction === 'asc'
-            ? valA.localeCompare(valB)
-            : valB.localeCompare(valA);
-        } else {
-          return sortConfig.direction === 'asc'
-            ? valA - valB
-            : valB - valA;
-        }
-      });
-    }
-    return sortableItems;
-  }, [data, sortConfig]);
-
-  // Export to CSV Functionality
-  const handleDownloadReport = () => {
-    const headers = ['Customer', 'Contact', 'Total Purchases', 'Total Paid', 'Balance Due', 'Severity', 'Days Overdue'];
-    const rows = sortedData.map(c => {
-      const severity = c.remainingBalance > 50000 ? 'High' : (c.remainingBalance > 10000 ? 'Medium' : 'Low');
-      return [
-        c.name,
-        c.contact || '-',
-        c.totalPurchases || 0,
-        c.totalPaid || 0,
-        c.remainingBalance || 0,
-        severity,
-        c.daysOverdue || 0
-      ];
+  const visible = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const filtered = rows.filter((row) => (!bucket || row.aging[bucket] > 0)
+      && (!query || row.name.toLowerCase().includes(query) || row.contact.toLowerCase().includes(query)));
+    const direction = sort.direction === 'asc' ? 1 : -1;
+    return filtered.sort((a, b) => {
+      const left = sortValue(a, sort.key);
+      const right = sortValue(b, sort.key);
+      if (left < right) return -direction;
+      if (left > right) return direction;
+      return b.receivable - a.receivable;
     });
+  }, [rows, search, bucket, sort]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF'
-      + [headers.join(','), ...rows.map(r => r.map(val => `"${String(val).replace(/"/g, '""')}"`).join(','))].join('\n');
+  const totals = useMemo(() => {
+    const result = { receivable: 0, current: 0, d30: 0, d60: 0, d90: 0, d90plus: 0, other: 0 };
+    visible.forEach((row) => {
+      result.receivable += row.receivable;
+      AGING_BUCKETS.forEach(({ key }) => { result[key] += row.aging[key]; });
+    });
+    return result;
+  }, [visible]);
 
-    const encodedUri = encodeURI(csvContent);
+  const pageRows = visible.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
+  const highRisk = rows.filter((row) => row.risk === 'High');
+  const highRiskAmount = highRisk.reduce((sum, row) => sum + row.receivable, 0);
+  const sellerName = sellers.find((seller) => seller._id === sellerId);
+  const scopeLabel = sellerId === 'all' ? 'All sellers' : (sellerName?.name || sellerName?.username || 'Selected seller');
+  const bucketLabel = AGING_BUCKETS.find((item) => item.key === bucket)?.label;
+
+  const changeSort = (key) => {
+    setSort((current) => ({ key, direction: current.key === key && current.direction === 'desc' ? 'asc' : 'desc' }));
+    setPage(0);
+  };
+
+  const finish = (message, severity = 'success') => {
+    setWriteOffFor(null);
+    setRegisterFor(null);
+    setNotice({ message, severity });
+    reload();
+  };
+
+  const reportRows = () => visible.map((row) => [
+    `${row.name}${row.registered ? '' : ' (walk-in)'}`,
+    row.contact || '-',
+    pdfMoney(row.receivable),
+    ...AGING_BUCKETS.map(({ key }) => (row.aging[key] ? pdfMoney(row.aging[key]) : '-')),
+    daysText(row.oldestDays),
+    row.risk || '-',
+  ]);
+
+  const downloadPdf = () => downloadReportPdf({
+    title: 'Outstanding Balances',
+    subtitle: `Receivables aging · ${isAdmin ? scopeLabel : 'My customers'}${bucketLabel ? ` · ${bucketLabel}` : ''}`,
+    fileName: 'outstanding-balances',
+    orientation: 'landscape',
+    summary: [
+      { label: 'Total outstanding', value: pdfMoney(summary.receivable), tone: 'bad' },
+      { label: 'Overdue', value: pdfMoney(summary.overdue), tone: summary.overdue > 0 ? 'bad' : 'good' },
+      { label: 'Over 90 days', value: pdfMoney(summary.aging.d90plus), tone: summary.aging.d90plus > 0 ? 'bad' : 'good' },
+      { label: 'Customers owing', value: String(summary.outstanding) },
+    ],
+    sections: [{
+      head: ['Customer', 'Contact', 'Balance', ...AGING_BUCKETS.map((item) => item.short), 'Oldest due', 'Risk'],
+      body: reportRows(),
+      foot: ['Total', '', pdfMoney(totals.receivable), ...AGING_BUCKETS.map(({ key }) => pdfMoney(totals[key])), '', ''],
+      money: [2, 3, 4, 5, 6, 7, 8],
+    }],
+    note: 'Aging uses each invoice’s due date (or invoice date when there is none). Unapplied payments settle the oldest invoices first. "Other" is an opening balance or adjustment with no invoice date.',
+  });
+
+  const downloadCsv = () => {
+    const head = ['Customer', 'Registered', 'Contact', 'Balance', ...AGING_BUCKETS.map((item) => item.label), 'Days overdue', 'Risk'];
+    const body = visible.map((row) => [
+      row.name, row.registered ? 'Yes' : 'No', row.contact || '', row.receivable.toFixed(2),
+      ...AGING_BUCKETS.map(({ key }) => row.aging[key].toFixed(2)), row.oldestDays ?? '', row.risk || '',
+    ]);
+    const csv = [head, ...body].map((line) => line.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', 'Outstanding_Balances_Report.csv');
+    link.href = url;
+    link.download = `outstanding-balances-${localDateKey(new Date())}.csv`;
     document.body.appendChild(link);
     link.click();
-    document.body.removeChild(link);
+    link.remove();
+    URL.revokeObjectURL(url);
   };
 
+  const actionsFor = (row) => (
+    <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 0.5 }}>
+      <Tooltip title="View statement">
+        <IconButton size="small" color="primary" onClick={() => navigate(`../customer-statement/${encodeURIComponent(row._id)}`)} aria-label={`View statement for ${row.name}`}>
+          <ReceiptLongOutlinedIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      {canAddPayment && (
+        <Tooltip title="Receive payment">
+          <IconButton size="small" color="success" onClick={() => setPaymentFor(row)} aria-label={`Receive payment from ${row.name}`}>
+            <AddCardOutlinedIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      )}
+      {isAdmin && (row.registered ? (
+        <Tooltip title="Write off bad debt">
+          <IconButton size="small" color="warning" onClick={() => setWriteOffFor(row)} aria-label={`Write off debt for ${row.name}`}>
+            <MoneyOffIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      ) : (
+        <Tooltip title="Register customer">
+          <IconButton size="small" onClick={() => setRegisterFor(row)} aria-label={`Register ${row.name}`}>
+            <PersonAddAltOutlinedIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      ))}
+    </Box>
+  );
+
+  const amountCell = (value, key) => (
+    <TableCell key={key} align="right" sx={{ whiteSpace: 'nowrap', color: value ? 'text.primary' : 'text.disabled', fontWeight: value && key === 'd90plus' ? 700 : 400 }}>
+      {value ? formatMoney(value) : '—'}
+    </TableCell>
+  );
+
   return (
-    <Box sx={{ p: { xs: 1, md: 3 } }}>
-      {notice && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setNotice('')}>{notice}</Alert>}
-      <Box sx={{ mb: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
+    <Box sx={{ width: '100%', pb: 4 }}>
+      {/* Header */}
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, gap: 2, flexWrap: 'wrap', mb: 3 }}>
         <Box>
-          <Typography variant="h4" sx={{ fontWeight: 700, color: 'error.main', display: 'flex', alignItems: 'center', gap: 1.5 }}>
-            <WarningAmberIcon sx={{ fontSize: 40 }} /> Outstanding Balances
-          </Typography>
-          <Typography variant="body2" color="text.secondary">Customers with unpaid invoices and pending dues</Typography>
+          <Typography variant="h5" sx={{ fontWeight: 800 }}>Outstanding balances</Typography>
+          <Typography variant="body2" color="text.secondary">Who owes money, for how long, and where to follow up first.</Typography>
         </Box>
-        <Button 
-          variant="contained" 
-          color="primary" 
-          startIcon={<FileDownloadIcon />}
-          onClick={handleDownloadReport}
-          disabled={data.length === 0}
-        >
-          Download Report
-        </Button>
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          <Tooltip title="Refresh">
+            <span>
+              <IconButton onClick={reload} disabled={loading} sx={{ border: 1, borderColor: 'divider' }} aria-label="Refresh"><RefreshIcon /></IconButton>
+            </span>
+          </Tooltip>
+          <Button variant="outlined" startIcon={<FileDownloadOutlinedIcon />} onClick={downloadCsv} disabled={loading || visible.length === 0}>CSV</Button>
+          <DownloadPdfButton onDownload={downloadPdf} disabled={loading || visible.length === 0} />
+        </Box>
       </Box>
 
-      {/* Summary Cards */}
-      <Grid container spacing={3} sx={{ mb: 4 }}>
-        <Grid item xs={12} sm={4}>
-          <Paper elevation={3} sx={{ p: 3, borderRadius: 2, bgcolor: darkMode ? '#b71c1c' : '#ffebee', borderLeft: '6px solid red' }}>
-            <Typography variant="subtitle2" gutterBottom>Total Amount Receivable</Typography>
-            <Typography variant="h4" sx={{ fontWeight: 800, whiteSpace: 'nowrap', fontSize: { xs: '1.6rem', md: '2rem' } }}>{loading ? '—' : `${currencyPrefix()}${totalOutstanding.toLocaleString()}`}</Typography>
-          </Paper>
-        </Grid>
-        <Grid item xs={12} sm={4}>
-          <Paper elevation={3} sx={{ p: 3, borderRadius: 2, bgcolor: darkMode ? '#333' : '#fff' }}>
-            <Typography variant="subtitle2" gutterBottom>Outstanding Accounts</Typography>
-            <Typography variant="h4" sx={{ fontWeight: 800, whiteSpace: 'nowrap', fontSize: { xs: '1.6rem', md: '2rem' } }}>{loading ? '—' : data.length}</Typography>
-          </Paper>
-        </Grid>
-        <Grid item xs={12} sm={4}>
-          <Paper elevation={3} sx={{ p: 3, borderRadius: 2, bgcolor: darkMode ? '#0288d1' : '#e1f5fe', borderLeft: '6px solid #0288d1' }}>
-            <Typography variant="subtitle2" gutterBottom>Average Balance Due</Typography>
-            <Typography variant="h4" sx={{ fontWeight: 800, whiteSpace: 'nowrap', fontSize: { xs: '1.6rem', md: '2rem' } }}>{loading ? '—' : `${currencyPrefix()}${Math.round(averageBalanceDue).toLocaleString()}`}</Typography>
-          </Paper>
-        </Grid>
+      {notice && <Alert severity={notice.severity} sx={{ mb: 2 }} onClose={() => setNotice(null)}>{notice.message}</Alert>}
+      {warning && <Alert severity="warning" sx={{ mb: 2 }}>{warning}</Alert>}
+
+      {/* Summary */}
+      <Grid container spacing={2} sx={{ mb: 2 }}>
+        {[
+          { label: 'Total outstanding', value: formatMoney(summary.receivable), hint: `${summary.outstanding} customer${summary.outstanding === 1 ? '' : 's'}`, icon: <AccountBalanceWalletOutlinedIcon />, tone: 'primary' },
+          { label: 'Overdue', value: formatMoney(summary.overdue), hint: summary.receivable ? `${Math.round((summary.overdue / summary.receivable) * 100)}% of outstanding` : 'Nothing outstanding', icon: <ScheduleOutlinedIcon />, tone: summary.overdue > 0 ? 'warning' : 'success' },
+          { label: 'High risk (90+ days)', value: formatMoney(highRiskAmount), hint: `${highRisk.length} customer${highRisk.length === 1 ? '' : 's'} to chase first`, icon: <ReportProblemOutlinedIcon />, tone: highRisk.length ? 'error' : 'success' },
+          { label: 'Average balance', value: formatMoney(summary.average), hint: 'Per customer who owes money', icon: <FunctionsOutlinedIcon />, tone: 'info' },
+        ].map((card) => (
+          <Grid item xs={12} sm={6} lg={3} key={card.label}>
+            {loading ? <Skeleton variant="rounded" height={92} /> : <StatCard {...card} />}
+          </Grid>
+        ))}
       </Grid>
 
-      {/* Table */}
-      <Paper elevation={2} sx={{ borderRadius: 2, overflow: 'hidden' }}>
+      {/* Aging */}
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5, mb: 2 }}>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
+          <Typography sx={{ fontWeight: 700 }}>Receivables aging</Typography>
+          <Typography variant="caption" color="text.secondary">Days past the due date. Click a period to filter the list.</Typography>
+        </Box>
+        {loading ? <Skeleton variant="rounded" height={90} /> : (
+          <AgingBar aging={summary.aging} total={summary.receivable} selected={bucket} onSelect={(key) => { setBucket(key); setPage(0); }} />
+        )}
+      </Paper>
+
+      <Paper variant="outlined" sx={{ borderRadius: 2.5, overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+          <TextField
+            size="small" placeholder="Search name or phone" value={search}
+            onChange={(event) => { setSearch(event.target.value); setPage(0); }}
+            sx={{ flex: '1 1 260px' }}
+            InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }}
+          />
+          {isAdmin && sellers.length > 0 && (
+            <TextField select size="small" label="Seller" value={sellerId} onChange={(event) => { setSellerId(event.target.value); setPage(0); }} sx={{ flex: '0 1 220px', minWidth: 160 }}>
+              <MenuItem value="all">All sellers</MenuItem>
+              {sellers.map((seller) => <MenuItem key={seller._id} value={seller._id}>{seller.name || seller.username || seller.email}</MenuItem>)}
+            </TextField>
+          )}
+          {isPhone && (
+            <TextField select size="small" label="Sort by" value={`${sort.key}:${sort.direction}`} onChange={(event) => { const [key, direction] = event.target.value.split(':'); setSort({ key, direction }); }} sx={{ flex: '0 1 200px', minWidth: 160 }}>
+              <MenuItem value="receivable:desc">Highest balance</MenuItem>
+              <MenuItem value="oldestDays:desc">Most overdue</MenuItem>
+              <MenuItem value="risk:desc">Highest risk</MenuItem>
+              <MenuItem value="name:asc">Name A–Z</MenuItem>
+            </TextField>
+          )}
+          {bucket && <Chip label={`Period: ${bucketLabel}`} onDelete={() => setBucket(null)} color="primary" variant="outlined" />}
+        </Box>
+        <Divider />
+
         {loading ? (
-          <Box sx={{ display: 'flex', justifyContent: 'center', p: 10 }}><CircularProgress /></Box>
+          <Box sx={{ p: 2 }}>{[0, 1, 2, 3, 4].map((key) => <Skeleton key={key} height={52} />)}</Box>
         ) : error ? (
-          <Alert severity="error" sx={{ m: 2 }}>{error}</Alert>
+          <Alert severity="error" sx={{ m: 2 }} action={<Button color="inherit" size="small" onClick={reload}>Retry</Button>}>{error}</Alert>
+        ) : visible.length === 0 ? (
+          <Box sx={{ py: 8, textAlign: 'center' }}>
+            <Typography sx={{ fontWeight: 700 }}>{rows.length ? 'No customers match' : 'No outstanding balances'}</Typography>
+            <Typography variant="body2" color="text.secondary">{rows.length ? 'Try another search or period.' : 'Every customer is fully paid.'}</Typography>
+          </Box>
+        ) : isPhone ? (
+          <Box sx={{ p: 1.5, display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+            {pageRows.map((row) => (
+              <Paper key={row._id} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1, alignItems: 'flex-start' }}>
+                  <CustomerCell row={row} />
+                  <RiskChip risk={row.risk} />
+                </Box>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', mt: 1.5 }}>
+                  <Box>
+                    <Typography variant="caption" color="text.secondary">Balance due</Typography>
+                    <Typography sx={{ fontWeight: 800, color: 'error.main', fontSize: '1.1rem' }}>{formatMoney(row.receivable)}</Typography>
+                  </Box>
+                  <Box sx={{ textAlign: 'right' }}>
+                    <Typography variant="caption" color="text.secondary">Oldest due</Typography>
+                    <Typography sx={{ fontWeight: 600 }}>{daysText(row.oldestDays)}</Typography>
+                  </Box>
+                </Box>
+                <Box sx={{ display: 'flex', height: 6, borderRadius: 3, overflow: 'hidden', bgcolor: 'action.hover', mt: 1 }}>
+                  {AGING_BUCKETS.filter(({ key }) => row.aging[key] > 0).map(({ key, label }) => (
+                    <Tooltip key={key} title={`${label}: ${formatMoney(row.aging[key])}`}>
+                      <Box sx={{ width: `${(row.aging[key] / row.receivable) * 100}%`, bgcolor: bucketColor(theme, key) }} />
+                    </Tooltip>
+                  ))}
+                </Box>
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1 }}>{actionsFor(row)}</Box>
+              </Paper>
+            ))}
+          </Box>
         ) : (
           <TableContainer>
-            <Table stickyHeader>
+            <Table size="small" sx={{ '& td, & th': { py: 1.25 } }}>
               <TableHead>
-                <TableRow sx={{ bgcolor: 'action.hover' }}>
-                  <TableCell sx={{ fontWeight: 700 }}>
-                    <TableSortLabel
-                      active={sortConfig.key === 'name'}
-                      direction={sortConfig.key === 'name' ? sortConfig.direction : 'asc'}
-                      onClick={() => handleRequestSort('name')}
-                    >
-                      Customer
-                    </TableSortLabel>
-                  </TableCell>
-                  <TableCell sx={{ fontWeight: 700 }}>Contact</TableCell>
-                  <TableCell sx={{ fontWeight: 700 }} align="right">
-                    <TableSortLabel
-                      active={sortConfig.key === 'totalPurchases'}
-                      direction={sortConfig.key === 'totalPurchases' ? sortConfig.direction : 'asc'}
-                      onClick={() => handleRequestSort('totalPurchases')}
-                    >
-                      Total Purchases
-                    </TableSortLabel>
-                  </TableCell>
-                  <TableCell sx={{ fontWeight: 700 }} align="right">
-                    <TableSortLabel
-                      active={sortConfig.key === 'totalPaid'}
-                      direction={sortConfig.key === 'totalPaid' ? sortConfig.direction : 'asc'}
-                      onClick={() => handleRequestSort('totalPaid')}
-                    >
-                      Total Paid
-                    </TableSortLabel>
-                  </TableCell>
-                  <TableCell sx={{ fontWeight: 700 }} align="right">
-                    <TableSortLabel
-                      active={sortConfig.key === 'remainingBalance'}
-                      direction={sortConfig.key === 'remainingBalance' ? sortConfig.direction : 'desc'}
-                      onClick={() => handleRequestSort('remainingBalance')}
-                    >
-                      Balance Due
-                    </TableSortLabel>
-                  </TableCell>
-                  <TableCell sx={{ fontWeight: 700 }} align="right">
-                    <TableSortLabel
-                      active={sortConfig.key === 'daysOverdue'}
-                      direction={sortConfig.key === 'daysOverdue' ? sortConfig.direction : 'desc'}
-                      onClick={() => handleRequestSort('daysOverdue')}
-                    >
-                      Days Overdue
-                    </TableSortLabel>
-                  </TableCell>
-                  <TableCell sx={{ fontWeight: 700 }} align="center">Severity</TableCell>
-                  <TableCell sx={{ fontWeight: 700 }} align="center">Actions</TableCell>
+                <TableRow>
+                  {[
+                    { key: 'name', label: 'Customer' },
+                    { key: 'receivable', label: 'Balance due', align: 'right' },
+                    ...AGING_BUCKETS.map((item) => ({ key: item.key, label: item.short, align: 'right', hint: item.label })),
+                    { key: 'oldestDays', label: 'Oldest due', align: 'right' },
+                    { key: 'risk', label: 'Risk', align: 'center' },
+                  ].map((column) => (
+                    <TableCell key={column.key} align={column.align} sx={{ fontWeight: 700, whiteSpace: 'nowrap', color: 'text.secondary' }}>
+                      <Tooltip title={column.hint || ''} disableHoverListener={!column.hint}>
+                        <TableSortLabel active={sort.key === column.key} direction={sort.key === column.key ? sort.direction : 'desc'} onClick={() => changeSort(column.key)}>
+                          {column.label}
+                        </TableSortLabel>
+                      </Tooltip>
+                    </TableCell>
+                  ))}
+                  <TableCell align="right" sx={{ fontWeight: 700, color: 'text.secondary' }}>Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
-                {sortedData.length > 0 ? sortedData.map((customer) => {
-                  const severity = customer.remainingBalance > 50000 ? 'High' : (customer.remainingBalance > 10000 ? 'Medium' : 'Low');
-                  const severityColor = severity === 'High' ? 'error' : (severity === 'Medium' ? 'warning' : 'info');
-                  
-                  return (
-                    <TableRow key={customer._id} hover>
-                      <TableCell sx={{ fontWeight: 600 }}>{customer.name}</TableCell>
-                      <TableCell>{customer.contact || '-'}</TableCell>
-                      <TableCell align="right">{currencyPrefix()}{(customer.totalPurchases || 0).toLocaleString()}</TableCell>
-                      <TableCell align="right">{currencyPrefix()}{(customer.totalPaid || 0).toLocaleString()}</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, color: 'error.main' }}>
-                        {currencyPrefix()}{(customer.remainingBalance || 0).toLocaleString()}
-                      </TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 600 }}>
-                        {customer.daysOverdue || 0} {customer.daysOverdue === 1 ? 'day' : 'days'}
-                      </TableCell>
-                      <TableCell align="center">
-                        <Chip label={severity} color={severityColor} size="small" />
-                      </TableCell>
-                      <TableCell align="center">
-                        <Box sx={{ display: 'flex', justifyContent: 'center' }}>
-                          <IconButton aria-label="View customer statement" color="primary" onClick={() => navigate(`../customer-statement/${customer._id}`)}>
-                            <VisibilityIcon />
-                          </IconButton>
-                          {isAdmin && (customer.isFormal ? <Button size="small" variant="outlined" color="warning" startIcon={<MoneyOffIcon />} onClick={() => openWriteOff(customer)}>Write off</Button> : <Button size="small" variant="outlined" onClick={() => openRegisterCustomer(customer)}>Register customer</Button>)}
-                        </Box>
-                      </TableCell>
-                    </TableRow>
-                  );
-                }) : (
-                  <TableRow>
-                    <TableCell colSpan={8} align="center" sx={{ py: 5 }}>
-                      <Typography variant="body1" color="text.secondary">No outstanding balances found! Great job.</Typography>
-                    </TableCell>
+                {pageRows.map((row) => (
+                  <TableRow key={row._id} hover>
+                    <TableCell sx={{ maxWidth: 260 }}><CustomerCell row={row} /></TableCell>
+                    <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontWeight: 800, color: 'error.main' }}>{formatMoney(row.receivable)}</TableCell>
+                    {AGING_BUCKETS.map(({ key }) => amountCell(row.aging[key], key))}
+                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{daysText(row.oldestDays)}</TableCell>
+                    <TableCell align="center"><RiskChip risk={row.risk} /></TableCell>
+                    <TableCell align="right">{actionsFor(row)}</TableCell>
                   </TableRow>
-                )}
+                ))}
               </TableBody>
+              <TableFooter>
+                <TableRow sx={{ '& td': { fontWeight: 800, color: 'text.primary', fontSize: '0.875rem', borderBottom: 0, bgcolor: 'action.hover', whiteSpace: 'nowrap' } }}>
+                  <TableCell>Total · {visible.length}</TableCell>
+                  <TableCell align="right" sx={{ color: 'error.main !important' }}>{formatMoney(totals.receivable)}</TableCell>
+                  {AGING_BUCKETS.map(({ key }) => <TableCell key={key} align="right">{totals[key] ? formatMoney(totals[key]) : '—'}</TableCell>)}
+                  <TableCell colSpan={3} />
+                </TableRow>
+              </TableFooter>
             </Table>
           </TableContainer>
         )}
+
+        {!loading && !error && visible.length > 0 && (
+          <TablePagination
+            component="div" count={visible.length} page={page} rowsPerPage={rowsPerPage}
+            onPageChange={(event, next) => setPage(next)}
+            onRowsPerPageChange={(event) => { setRowsPerPage(Number(event.target.value)); setPage(0); }}
+            rowsPerPageOptions={[25, 50, 100]}
+            sx={{ borderTop: 1, borderColor: 'divider' }}
+          />
+        )}
       </Paper>
-      <Dialog open={Boolean(writeOffTarget)} onClose={() => !writeOffSaving && setWriteOffTarget(null)} maxWidth="sm" fullWidth>
-        <DialogTitle>Write off customer debt?</DialogTitle>
-        <DialogContent dividers>
-          {writeOffError && <Alert severity="error" sx={{ mb: 2 }}>{writeOffError}</Alert>}
-          <Typography sx={{ mb: 2 }}>
-            This records an uncollectible receivable as <strong>Bad Debt Expense</strong>. It will reduce this customer's balance and Accounts Receivable. Inventory and the original sale remain unchanged.
-          </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Customer: {writeOffTarget?.name} · Current balance: {currencyPrefix()}{(Number(writeOffTarget?.remainingBalance) || 0).toLocaleString()}
-          </Typography>
-          <TextField label={`Amount to write off (${currencyPrefix().trim()})`} type="number" value={writeOffAmount} onChange={event => setWriteOffAmount(event.target.value)} inputProps={{ min: 0.01, max: writeOffTarget?.remainingBalance, step: '0.01' }} required fullWidth sx={{ mb: 2 }} />
-          <TextField label="Reason / collection notes" value={writeOffReason} onChange={event => setWriteOffReason(event.target.value)} inputProps={{ maxLength: 500 }} multiline minRows={3} required fullWidth />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setWriteOffTarget(null)} disabled={writeOffSaving}>Cancel</Button>
-          <Button color="warning" variant="contained" onClick={submitWriteOff} disabled={writeOffSaving || !writeOffReason.trim() || !(Number(writeOffAmount) > 0) || Number(writeOffAmount) > Number(writeOffTarget?.remainingBalance)}>
-            {writeOffSaving ? 'Saving…' : 'Confirm write-off'}
-          </Button>
-        </DialogActions>
-      </Dialog>
-      <Dialog open={Boolean(registerTarget)} onClose={() => !registerSaving && setRegisterTarget(null)} maxWidth="sm" fullWidth>
-        <DialogTitle>Register this customer</DialogTitle>
-        <DialogContent dividers>
-          {registerError && <Alert severity="error" sx={{ mb: 2 }}>{registerError}</Alert>}
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            This creates a customer ledger using the existing sales balance of {currencyPrefix()}{(Number(registerTarget?.remainingBalance) || 0).toLocaleString()}.
-          </Typography>
-          <TextField label="Customer name" value={registerTarget?.name || ''} fullWidth disabled sx={{ mb: 2 }} />
-          <TextField label="Contact number" value={registerContact} onChange={event => setRegisterContact(event.target.value)} required fullWidth />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setRegisterTarget(null)} disabled={registerSaving}>Cancel</Button>
-          <Button variant="contained" onClick={submitRegisterCustomer} disabled={registerSaving || !registerContact.trim()}>{registerSaving ? 'Registering…' : 'Register customer'}</Button>
-        </DialogActions>
-      </Dialog>
+
+      <WriteOffDialog customer={writeOffFor} onClose={() => setWriteOffFor(null)} onDone={finish} />
+      <RegisterCustomerDialog customer={registerFor} onClose={() => setRegisterFor(null)} onDone={finish} />
+      {paymentFor && <AddPaymentModal open customer={paymentFor} onClose={() => { setPaymentFor(null); reload(); }} />}
     </Box>
   );
 };

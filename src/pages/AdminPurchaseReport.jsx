@@ -60,6 +60,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import API from '../api/api';
 import { toNumber, roundMoney, localDateKey } from '../utils/money';
+import { overpaidOf, paidOf, poPrefix, remainingOf } from '../utils/purchaseStats';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -70,9 +71,9 @@ const PAYMENT_METHOD_OPTIONS = ['Bank Transfer', 'Cheque', 'Cash Payment'];
 const DEFAULT_DELIVERY_METHODS = ['Courier', 'In-house transport'];
 const DEFAULT_PURCHASE_TYPES = ['Local', 'International'];
 const DEFAULT_CURRENCY = ['PKR', 'DOLLAR', 'YAN'];
-// A purchase order may be billed in its own currency (vendor's), else the business currency.
-const PO_CURRENCY_PREFIX = { PKR: 'Rs. ', DOLLAR: '$ ', YAN: '¥ ' };
-const poCurrencyPrefix = (order) => PO_CURRENCY_PREFIX[order?.currency] || currencyPrefix();
+// Dollar/Yuan orders show their own symbol. "PKR" is the stored default for
+// local orders, so it shows the business currency (see utils/purchaseStats.js).
+const poCurrencyPrefix = poPrefix;
 
 const DEFAULT_CATEGORIES = [
   'Electronics',
@@ -182,31 +183,11 @@ const sortByMostRecent = (list) =>
     return (b._id || '').localeCompare(a._id || '');
   });
 
-const getOrderPaidAmount = (order = {}) => {
-  const amount = (value) => Number(value) || 0;
-  const terms = String(order.paymentTerms || '').toLowerCase();
-
-  // Partial/advance amounts are separate installments. Avoid counting legacy
-  // cash fields again for these terms, which can make the balance hit zero early.
-  if (terms === 'partial payment') {
-    return amount(order.initialPayment) + amount(order.finalPayment);
-  }
-  if (terms === 'advance payment') {
-    return amount(order.advanceAmount) + amount(order.finalPayment);
-  }
-  if (terms === 'cash payment') {
-    return amount(Number(order.cashPaid) > 0 ? order.cashPaid : order.cashAmount);
-  }
-
-  return amount(order.advanceAmount) + amount(order.initialPayment) +
-    amount(order.finalPayment) + amount(Number(order.cashPaid) > 0 ? order.cashPaid : order.cashAmount);
-};
-
-const getOrderRemainingAmount = (order = {}) =>
-  Math.max(0, roundMoney(Number(order.grandTotal || 0) - getOrderPaidAmount(order)));
-
-const getOrderPaymentOverage = (order = {}) =>
-  Math.max(roundMoney(getOrderPaidAmount(order) - Number(order.grandTotal || 0)), 0);
+// Paid / remaining / overpaid come from utils/purchaseStats.js so the Vendors
+// page and this report always agree.
+const getOrderPaidAmount = paidOf;
+const getOrderRemainingAmount = remainingOf;
+const getOrderPaymentOverage = overpaidOf;
 
 /** Cash amount for display: falls back to legacy cashAmount when cashPaid is 0/empty (matches getOrderPaidAmount). */
 const getOrderCashAmount = (order = {}) =>

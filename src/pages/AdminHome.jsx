@@ -1,434 +1,187 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Box,
-  Grid,
-  Paper,
-  Typography,
-  Fade,
-  Chip,
-  LinearProgress,
-  Divider,
-  List,
-  ListItem,
-  ListItemText,
-  Button,
+  Alert, Box, Button, Chip, Grid, IconButton, Link, Paper, Skeleton, Tooltip, Typography,
 } from '@mui/material';
+import { Link as RouterLink } from 'react-router-dom';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import TodayOutlinedIcon from '@mui/icons-material/TodayOutlined';
+import CalendarMonthOutlinedIcon from '@mui/icons-material/CalendarMonthOutlined';
+import SavingsOutlinedIcon from '@mui/icons-material/SavingsOutlined';
+import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
 import API from '../api/api';
-import { useDarkMode } from '../context/DarkModeContext';
-import { localDateKey, localMonthKey, saleNetAmount } from '../utils/money';
-import TrendingUpIcon from '@mui/icons-material/TrendingUp';
-import PeopleIcon from '@mui/icons-material/People';
-import Inventory2Icon from '@mui/icons-material/Inventory2';
-import ReplayIcon from '@mui/icons-material/Replay';
-import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
-import { currencyPrefix } from '../utils/businessProfile';
+import { StatCard } from '../components/receivables/ReceivableUi';
+import { LatestSalesList, Panel, RankedList, SalesBars } from '../components/dashboard/DashboardParts';
+import { activeProductCount, latestSales, lowStock, salesSummary, topSellers } from '../utils/dashboardStats';
+import { buildReceivables, summarizeReceivables } from '../utils/receivables';
+import { formatMoney, hasFeature } from '../utils/businessProfile';
+
+const growthText = (growth) => {
+  if (growth === null) return 'No sales in the same days last month';
+  if (growth === 0) return 'Same as the same days last month';
+  return `${growth > 0 ? '▲' : '▼'} ${Math.abs(growth)}% vs same days last month`;
+};
 
 const AdminHome = () => {
-  const { darkMode } = useDarkMode();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [sales, setSales] = useState([]);
-  const [products, setProducts] = useState([]);
-  const [sellers, setSellers] = useState([]);
+  const [data, setData] = useState({ loading: true, error: '', warning: '', sales: [], products: [], sellers: [], customers: [] });
+  const showReceivables = hasFeature('customerLedger');
 
-  useEffect(() => {
-    const fetchAll = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const headers = {};
-        const [salesRes, productsRes, sellersRes] = await Promise.all([
-          API.get('/sales', { headers }),
-          API.get('/products', { headers }),
-          API.get('/users/sellers', { headers }),
-        ]);
-
-        setSales(Array.isArray(salesRes.data) ? salesRes.data : []);
-        setProducts(Array.isArray(productsRes.data) ? productsRes.data : []);
-        setSellers(Array.isArray(sellersRes.data) ? sellersRes.data : []);
-      } catch (e) {
-        setError(
-          e.response?.data?.message ||
-          e.message ||
-          'Failed to load dashboard data. Please try again.'
-        );
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchAll();
-  }, []);
-
-  const now = new Date();
-  const todayKey = localDateKey(now);
-  const monthKey = localMonthKey(now);
-
-  const summary = useMemo(() => {
-    let totalRevenue = 0;
-    let totalOrders = 0;
-    let todayRevenue = 0;
-    let monthRevenue = 0;
-    let totalRefund = 0;
-
-    const revenueByDay = {};
-
-    sales.forEach((s) => {
-      const net = saleNetAmount(s);
-      const created = new Date(s.createdAt || s.date || Date.now());
-      const dayKey = localDateKey(created);
-      const mKey = localMonthKey(created);
-
-      totalRevenue += net;
-      totalOrders += 1;
-      revenueByDay[dayKey] = (revenueByDay[dayKey] || 0) + net;
-      if (dayKey === todayKey) todayRevenue += net;
-      if (mKey === monthKey) monthRevenue += net;
-
-      if (Array.isArray(s.refunds) && s.refunds.length > 0) {
-        s.refunds.forEach((r) => {
-          if (r && (Number(r.totalRefundAmount) || 0) > 0) {
-            totalRefund += Number(r.totalRefundAmount || 0);
-          } else {
-            totalRefund += (r.items || []).reduce((tt, it) => {
-              const price = Number(it.perPiecePrice || it.price || 0);
-              const qty = Number(it.quantity || 0);
-              return tt + price * qty;
-            }, 0);
-          }
-        });
-      }
+  const load = useCallback(async () => {
+    setData((current) => ({ ...current, loading: true, error: '', warning: '' }));
+    const [sales, products, sellers, customers] = await Promise.allSettled([
+      API.get('/sales'),
+      API.get('/products'),
+      API.get('/users/sellers'),
+      showReceivables ? API.get('/customers') : Promise.resolve({ data: [] }),
+    ]);
+    const list = (result) => (result.status === 'fulfilled' && Array.isArray(result.value?.data) ? result.value.data : []);
+    const failed = [['sales', sales], ['products', products], ['staff', sellers], ['customers', customers]]
+      .filter(([, result]) => result.status === 'rejected').map(([name]) => name);
+    setData({
+      loading: false,
+      error: sales.status === 'rejected' ? (sales.reason?.response?.data?.message || 'Could not load sales. Please try again.') : '',
+      warning: failed.length && sales.status !== 'rejected' ? `Some figures are missing: could not load ${failed.join(', ')}.` : '',
+      sales: list(sales), products: list(products), sellers: list(sellers), customers: list(customers),
     });
+  }, [showReceivables]);
 
-    const last7Days = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const k = localDateKey(d);
-      last7Days.push({ date: k, value: revenueByDay[k] || 0 });
-    }
+  useEffect(() => { load(); }, [load]);
 
-    return {
-      totalRevenue,
-      totalOrders,
-      todayRevenue,
-      monthRevenue,
-      totalRefund,
-      last7Days,
-    };
-  }, [sales, todayKey, monthKey]);
-
-  const lowStockProducts = useMemo(
-    () =>
-      products
-        .filter((p) => {
-          const cartonQuantity = Number(p.cartonQuantity) || 0;
-          const piecesPerCarton = Number(p.piecesPerCarton) || 0;
-          const losePieces = Number(p.losePieces) || 0;
-          const totalPieces = cartonQuantity * piecesPerCarton + losePieces;
-          const reorderLevel = Number(p.reorderLevel) || 0;
-          const isLow = reorderLevel > 0 ? totalPieces <= reorderLevel : (cartonQuantity + (losePieces > 0 ? 1 : 0)) <= 1;
-          return isLow;
-        })
-        .slice(0, 5),
-    [products]
+  const summary = useMemo(() => salesSummary(data.sales), [data.sales]);
+  const receivables = useMemo(
+    () => (showReceivables ? summarizeReceivables(buildReceivables({ customers: data.customers, sales: data.sales })) : null),
+    [showReceivables, data.customers, data.sales],
   );
+  const low = useMemo(() => lowStock(data.products), [data.products]);
+  const sellersThisMonth = useMemo(() => topSellers(data.sales, data.sellers), [data.sales, data.sellers]);
+  const latest = useMemo(() => latestSales(data.sales), [data.sales]);
 
-  const latestSales = useMemo(
-    () =>
-      [...sales]
-        .sort(
-          (a, b) =>
-            new Date(b.createdAt || b.date) - new Date(a.createdAt || a.date)
-        )
-        .slice(0, 5),
-    [sales]
-  );
+  const today = new Date();
+  const { month } = summary;
+
+  const cards = [
+    {
+      label: 'Today’s sales', icon: <TodayOutlinedIcon />, tone: 'primary',
+      value: formatMoney(summary.today.revenue),
+      hint: `${summary.today.orders} order${summary.today.orders === 1 ? '' : 's'}${summary.today.refunds ? ` · ${formatMoney(summary.today.refunds)} refunded` : ''}`,
+    },
+    {
+      label: 'This month', icon: <CalendarMonthOutlinedIcon />, tone: summary.growth !== null && summary.growth < 0 ? 'warning' : 'success',
+      value: formatMoney(month.revenue),
+      hint: growthText(summary.growth),
+    },
+    {
+      label: 'Gross profit this month', icon: <SavingsOutlinedIcon />, tone: month.profit !== null && month.profit < 0 ? 'error' : 'success',
+      value: month.profit === null ? '—' : formatMoney(month.profit),
+      hint: month.profit === null ? 'Some sold items have no cost recorded' : month.margin === null ? 'No sales yet this month' : `${month.margin}% margin`,
+    },
+    receivables ? {
+      label: 'Customers owe', icon: <AccountBalanceWalletOutlinedIcon />, tone: receivables.overdue > 0 ? 'error' : 'info',
+      value: formatMoney(receivables.receivable),
+      hint: receivables.overdue > 0 ? `${formatMoney(receivables.overdue)} overdue` : `${receivables.outstanding} customer${receivables.outstanding === 1 ? '' : 's'}, nothing overdue`,
+    } : {
+      label: 'Unpaid on invoices', icon: <AccountBalanceWalletOutlinedIcon />, tone: 'info',
+      value: formatMoney(summary.outstanding),
+      hint: `${summary.unpaidInvoices} invoice${summary.unpaidInvoices === 1 ? '' : 's'}`,
+    },
+  ];
+
+  const secondary = [
+    ['Orders this month', String(month.orders)],
+    ['Average order', formatMoney(month.averageOrder)],
+    ['Refunds this month', formatMoney(month.refunds)],
+    ['All-time net sales', formatMoney(summary.all.revenue)],
+  ];
 
   return (
-    <Fade in timeout={500}>
-      <Box sx={{ width: '100%', maxWidth: 1800, mx: 'auto', mt: 2, mb: 4, px: { xs: 1, md: 2 } }}>
-        {loading && (
-          <Box sx={{ mb: 2 }}>
-            <LinearProgress />
-          </Box>
-        )}
-        {error && (
-          <Paper
-            elevation={3}
-            sx={{ mb: 2, p: 2, borderLeft: '4px solid #d32f2f' }}
-          >
-            <Typography color="error" variant="body2">
-              {error}
-            </Typography>
-          </Paper>
-        )}
-
-        <Grid container spacing={2} sx={{ mb: 2 }}>
-          <Grid item xs={12} md={8}>
-            <Typography
-              variant="h4"
-              sx={{ fontWeight: 700, mb: 0.5, color: darkMode ? '#fff' : '#333' }}
-            >
-              Admin Overview
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              High level snapshot of products, sellers, and sales performance.
-            </Typography>
-          </Grid>
-          <Grid
-            item
-            xs={12}
-            md={4}
-            sx={{ display: 'flex', justifyContent: { xs: 'flex-start', md: 'flex-end' }, alignItems: 'center', gap: 1, flexWrap: 'wrap' }}
-          >
-            <Chip
-              icon={<PeopleIcon />}
-              label={`Sellers: ${sellers.length}`}
-              color="primary"
-              variant="outlined"
-            />
-            <Chip
-              icon={<Inventory2Icon />}
-              label={`Products: ${products.length}`}
-              color="primary"
-              variant="outlined"
-            />
-            <Chip
-              icon={<TrendingUpIcon />}
-              label={`Orders: ${summary.totalOrders}`}
-              color="success"
-              variant="outlined"
-            />
-          </Grid>
-        </Grid>
-
-        {/* KPI cards */}
-        <Grid container spacing={2} sx={{ mb: 2 }}>
-          <Grid item xs={12} sm={6} md={3}>
-            <Paper elevation={3} sx={{ p: 2, borderRadius: 3 }}>
-              <Typography variant="caption" color="text.secondary">
-                Total Revenue
-              </Typography>
-              <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-                {currencyPrefix()}{summary.totalRevenue.toLocaleString()}
-              </Typography>
-              <Typography variant="caption" color="success.main">
-                All time
-              </Typography>
-            </Paper>
-          </Grid>
-          <Grid item xs={12} sm={6} md={3}>
-            <Paper elevation={3} sx={{ p: 2, borderRadius: 3 }}>
-              <Typography variant="caption" color="text.secondary">
-                Today&apos;s Revenue
-              </Typography>
-              <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-                {currencyPrefix()}{summary.todayRevenue.toLocaleString()}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {todayKey}
-              </Typography>
-            </Paper>
-          </Grid>
-          <Grid item xs={12} sm={6} md={3}>
-            <Paper elevation={3} sx={{ p: 2, borderRadius: 3 }}>
-              <Typography variant="caption" color="text.secondary">
-                This Month
-              </Typography>
-              <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-                {currencyPrefix()}{summary.monthRevenue.toLocaleString()}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {monthKey}
-              </Typography>
-            </Paper>
-          </Grid>
-          <Grid item xs={12} sm={6} md={3}>
-            <Paper elevation={3} sx={{ p: 2, borderRadius: 3 }}>
-              <Typography variant="caption" color="text.secondary">
-                Total Refunds
-              </Typography>
-              <Typography variant="h5" sx={{ fontWeight: 700, mt: 0.5 }}>
-                {currencyPrefix()}{summary.totalRefund.toLocaleString()}
-              </Typography>
-              <Typography variant="caption" color="error.main">
-                Money returned to customers
-              </Typography>
-            </Paper>
-          </Grid>
-        </Grid>
-
-        <Grid container spacing={2}>
-          {/* Revenue trend */}
-          <Grid item xs={12} md={8}>
-            <Paper elevation={3} sx={{ p: 2.5, borderRadius: 3, height: '100%' }}>
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
-                <Typography
-                  variant="subtitle1"
-                  sx={{ fontWeight: 600, color: darkMode ? '#fff' : '#333' }}
-                >
-                  Last 7 Days Revenue
-                </Typography>
-                <Chip
-                  size="small"
-                  icon={<TrendingUpIcon fontSize="small" />}
-                  label="Overview"
-                  variant="outlined"
-                />
-              </Box>
-              <Divider sx={{ mb: 1.5 }} />
-              {summary.last7Days.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
-                  No sales data yet.
-                </Typography>
-              ) : (
-                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                  {summary.last7Days.map((d) => {
-                    // Bar length relative to the best day of the 7, not the month.
-                    const maxDay = Math.max(0, ...summary.last7Days.map((day) => day.value));
-                    const pct = maxDay > 0 ? Math.round((d.value / maxDay) * 100) : 0;
-                    return (
-                      <Box key={d.date}>
-                        <Box
-                          sx={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            mb: 0.3,
-                          }}
-                        >
-                          <Typography variant="caption">{d.date}</Typography>
-                          <Typography variant="caption">
-                            {currencyPrefix()}{d.value.toLocaleString()}
-                          </Typography>
-                        </Box>
-                        <LinearProgress
-                          variant="determinate"
-                          value={pct}
-                          sx={{ height: 6, borderRadius: 3 }}
-                        />
-                      </Box>
-                    );
-                  })}
-                </Box>
-              )}
-            </Paper>
-          </Grid>
-
-          {/* Right column: latest & low stock */}
-          <Grid item xs={12} md={4}>
-            <Paper
-              elevation={3}
-              sx={{ p: 2.5, borderRadius: 3, mb: 2, maxHeight: 260, overflow: 'hidden' }}
-            >
-              <Box
-                sx={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  mb: 1,
-                }}
-              >
-                <Typography
-                  variant="subtitle1"
-                  sx={{ fontWeight: 600, color: darkMode ? '#fff' : '#333' }}
-                >
-                  Latest Orders
-                </Typography>
-                <Chip
-                  size="small"
-                  icon={<ReceiptLongIcon fontSize="small" />}
-                  label={latestSales.length}
-                />
-              </Box>
-              <Divider sx={{ mb: 1 }} />
-              {latestSales.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
-                  No recent orders.
-                </Typography>
-              ) : (
-                <List dense sx={{ maxHeight: 190, overflowY: 'auto' }}>
-                  {latestSales.map((s) => (
-                    <ListItem key={s._id} disablePadding sx={{ mb: 0.5 }}>
-                      <ListItemText
-                        primary={
-                          <Typography variant="body2">
-                            #{s.invoiceNumber || (s._id || '').toString().slice(-6)} ·{' '}
-                            {s.customerName || 'Walk-in'}
-                          </Typography>
-                        }
-                        secondary={
-                          <Typography variant="caption" color="text.secondary">
-                            {new Date(s.createdAt || s.date).toLocaleString()} · {currencyPrefix()}
-                            {(s.netAmount || s.totalAmount || 0).toLocaleString()}
-                          </Typography>
-                        }
-                      />
-                    </ListItem>
-                  ))}
-                </List>
-              )}
-            </Paper>
-
-            <Paper elevation={3} sx={{ p: 2.5, borderRadius: 3 }}>
-              <Box
-                sx={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  mb: 1,
-                }}
-              >
-                <Typography
-                  variant="subtitle1"
-                  sx={{ fontWeight: 600, color: darkMode ? '#fff' : '#333' }}
-                >
-                  Low Stock Alerts
-                </Typography>
-                <Chip
-                  size="small"
-                  icon={<ReplayIcon fontSize="small" />}
-                  label={lowStockProducts.length}
-                  color={lowStockProducts.length ? 'warning' : 'default'}
-                />
-              </Box>
-              <Divider sx={{ mb: 1 }} />
-              {lowStockProducts.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
-                  All products are sufficiently stocked.
-                </Typography>
-              ) : (
-                <List dense>
-                  {lowStockProducts.map((p) => {
-                    const cartonQuantity = Number(p.cartonQuantity) || 0;
-                    const piecesPerCarton = Number(p.piecesPerCarton) || 0;
-                    const losePieces = Number(p.losePieces) || 0;
-                    const totalPieces = cartonQuantity * piecesPerCarton + losePieces;
-                    const reorderLevel = Number(p.reorderLevel) || 0;
-                    return (
-                      <ListItem key={p._id || p.id} disablePadding sx={{ mb: 0.5 }}>
-                        <ListItemText
-                          primary={
-                            <Typography variant="body2">{p.name || p.productName}</Typography>
-                          }
-                          secondary={
-                            <Typography variant="caption" color="text.secondary">
-                              Stock: {totalPieces} pcs {reorderLevel > 0 ? `(Reorder: ${reorderLevel})` : ''}
-                            </Typography>
-                          }
-                        />
-                      </ListItem>
-                    );
-                  })}
-                </List>
-              )}
-            </Paper>
-          </Grid>
-        </Grid>
+    <Box sx={{ width: '100%', pb: 4 }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, gap: 2, flexWrap: 'wrap', mb: 3 }}>
+        <Box>
+          <Typography variant="h5" sx={{ fontWeight: 800 }}>Overview</Typography>
+          <Typography variant="body2" color="text.secondary">
+            {today.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+          </Typography>
+        </Box>
+        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Chip label={`${activeProductCount(data.products)} products`} variant="outlined" />
+          <Chip label={`${data.sellers.length} staff`} variant="outlined" />
+          <Tooltip title="Refresh">
+            <span><IconButton onClick={load} disabled={data.loading} sx={{ border: 1, borderColor: 'divider' }} aria-label="Refresh"><RefreshIcon /></IconButton></span>
+          </Tooltip>
+          <Button variant="contained" component={RouterLink} to="/admin/sale-entry">New sale</Button>
+        </Box>
       </Box>
-    </Fade>
+
+      {data.error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Retry</Button>}>{data.error}</Alert>}
+      {data.warning && <Alert severity="warning" sx={{ mb: 2 }}>{data.warning}</Alert>}
+
+      <Grid container spacing={2} sx={{ mb: 2 }}>
+        {cards.map((card) => (
+          <Grid item xs={12} sm={6} lg={3} key={card.label}>
+            {data.loading ? <Skeleton variant="rounded" height={92} /> : <StatCard {...card} />}
+          </Grid>
+        ))}
+      </Grid>
+
+      <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 2, display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' } }}>
+        {secondary.map(([label, value], index) => (
+          <Box key={label} sx={(theme) => ({ px: 2, py: 1.5, [theme.breakpoints.down('md')]: { borderLeft: index % 2 ? `1px solid ${theme.palette.divider}` : 'none', borderTop: index > 1 ? `1px solid ${theme.palette.divider}` : 'none' }, [theme.breakpoints.up('md')]: { borderLeft: index ? `1px solid ${theme.palette.divider}` : 'none' } })}>
+            <Typography variant="caption" color="text.secondary">{label}</Typography>
+            <Typography sx={{ fontWeight: 700 }}>{data.loading ? '…' : value}</Typography>
+          </Box>
+        ))}
+      </Paper>
+
+      <Grid container spacing={2}>
+        <Grid item xs={12} lg={8}>
+          <Panel title="Sales, last 7 days" action={<Typography variant="body2" color="text.secondary">{formatMoney(summary.last7Total)}</Typography>} sx={{ mb: 2 }}>
+            {data.loading ? <Skeleton variant="rectangular" height={220} /> : <SalesBars days={summary.last7Days} />}
+          </Panel>
+          <Panel title="Top staff this month" action={<Link component={RouterLink} to="/admin/sales-report" underline="hover" variant="body2">Sales report</Link>}>
+            <RankedList
+              rows={sellersThisMonth}
+              empty="No sales yet this month."
+              valueOf={(row) => row.revenue}
+              labelOf={(row) => row.name}
+              hintOf={(row) => `${row.orders} order${row.orders === 1 ? '' : 's'}`}
+            />
+          </Panel>
+        </Grid>
+
+        <Grid item xs={12} lg={4}>
+          <Panel title="Latest sales" action={<Link component={RouterLink} to="/admin/sales-report" underline="hover" variant="body2">View all</Link>} sx={{ mb: 2 }}>
+            {data.loading ? <Skeleton variant="rectangular" height={240} /> : <LatestSalesList sales={latest} reportPath="/admin/sales-report" />}
+          </Panel>
+          <Panel
+            title="Low stock"
+            action={<Chip size="small" label={low.length} color={low.length ? 'warning' : 'default'} />}
+          >
+            {low.length === 0 ? (
+              <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>All active products are above their low-stock level.</Typography>
+            ) : (
+              <Box>
+                {low.slice(0, 6).map(({ product, stock }) => (
+                  <Box key={product._id || product.id} sx={{ px: 2, py: 1, display: 'flex', justifyContent: 'space-between', gap: 1, borderBottom: 1, borderColor: 'divider', '&:last-of-type': { borderBottom: 0 } }}>
+                    <Box sx={{ minWidth: 0 }}>
+                      <Link component={RouterLink} to={`/admin/product/${product._id || product.id}`} underline="hover" sx={{ fontWeight: 600, fontSize: '0.875rem' }} noWrap>{product.name || product.productName}</Link>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                        {stock.reorderLevel > 0 ? `Reorder at ${stock.reorderLevel} pcs` : stock.piecesPerCarton > 0 ? `Below one carton (${stock.piecesPerCarton} pcs)` : 'Low stock'}
+                      </Typography>
+                    </Box>
+                    <Chip size="small" label={stock.isOut ? 'Out of stock' : `${stock.total} pcs`} color={stock.isOut ? 'error' : 'warning'} variant="outlined" sx={{ flexShrink: 0 }} />
+                  </Box>
+                ))}
+                {low.length > 6 && (
+                  <Box sx={{ px: 2, py: 1 }}>
+                    <Link component={RouterLink} to="/admin/products" underline="hover" variant="body2">+{low.length - 6} more in products</Link>
+                  </Box>
+                )}
+              </Box>
+            )}
+          </Panel>
+        </Grid>
+      </Grid>
+    </Box>
   );
 };
 
 export default AdminHome;
-
