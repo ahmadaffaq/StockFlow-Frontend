@@ -5,15 +5,45 @@
   <meta charset="utf-8" />
   <link rel="icon" href="/favicon.ico" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#000000" />
-  <meta name="description" content="Stock Flow - Inventory Management System" />
+  <meta name="theme-color" content="#1565c0" />
+  <meta name="description" content="StockFlow is inventory, point of sale, customer ledger, purchasing and accounting software for shops, wholesalers and distributors. Start a free trial." />
+  <meta property="og:title" content="StockFlow — Inventory, sales and accounts in one place" />
+  <meta property="og:description" content="Track stock, sell at the counter, collect what customers owe, pay suppliers and see your profit — from any device." />
+  <meta property="og:type" content="website" />
   <link rel="apple-touch-icon" href="/logo192.png" />
-  <title>Stock Flow</title>
+  <title>StockFlow — Inventory, Sales &amp; Accounting Software</title>
+  <style>
+    /* Shown until the app has loaded; React replaces the contents of #root. */
+    .sf-boot { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; font-family: Roboto, "Segoe UI", Arial, sans-serif; background: #f7f9fc; color: #1a2233; }
+    @media (prefers-color-scheme: dark) { .sf-boot { background: #121212; color: #f2f4f8; } }
+    .sf-mark { width: 68px; height: 68px; border-radius: 16px; display: grid; place-items: center; background: linear-gradient(135deg, #1e88e5, #1565c0); animation: sf-pulse 1.8s ease-out infinite; }
+    .sf-mark svg { width: 45px; height: 45px; }
+    .sf-bar { transform-origin: bottom; transform-box: fill-box; animation: sf-grow 1.8s ease-in-out infinite; }
+    .sf-bar:nth-child(2) { animation-delay: .15s; } .sf-bar:nth-child(3) { animation-delay: .3s; }
+    .sf-arrow { stroke-dasharray: 60; animation: sf-draw 1.8s ease-in-out infinite; }
+    .sf-name { font-weight: 800; font-size: 17px; letter-spacing: .02em; } .sf-name span { color: #1976d2; }
+    @keyframes sf-grow { 0%, 12% { transform: scaleY(.15); opacity: .45; } 38%, 78% { transform: scaleY(1); opacity: 1; } 100% { transform: scaleY(.15); opacity: .45; } }
+    @keyframes sf-draw { 0%, 30% { stroke-dashoffset: 60; opacity: 0; } 55%, 85% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: 0; opacity: 0; } }
+    @keyframes sf-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(25,118,210,.35); } 50% { box-shadow: 0 0 0 14px rgba(25,118,210,0); } }
+    @media (prefers-reduced-motion: reduce) { .sf-bar, .sf-arrow, .sf-mark { animation: none; } .sf-arrow { stroke-dashoffset: 0; } }
+  </style>
 </head>
 
 <body>
-  <noscript>You need to enable JavaScript to run this app.</noscript>
-  <div id="root"></div>
+  <noscript>You need to enable JavaScript to run StockFlow.</noscript>
+  <div id="root">
+    <div class="sf-boot" role="status" aria-label="Loading StockFlow">
+      <div class="sf-mark">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <rect class="sf-bar" x="7" y="30" width="7" height="11" rx="1.5" fill="#fff" />
+          <rect class="sf-bar" x="17.5" y="24" width="7" height="17" rx="1.5" fill="#fff" />
+          <rect class="sf-bar" x="28" y="18" width="7" height="23" rx="1.5" fill="#fff" />
+          <path class="sf-arrow" d="M7 24 L18 15 L26 20 L40 8 M33 8 H40 V15" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <div class="sf-name">Stock<span>Flow</span></div>
+    </div>
+  </div>
   <script type="module" src="/src/index.jsx"></script>
 </body>
 

@@ -1,7 +1,8 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Provider, useDispatch, useSelector } from 'react-redux';
 import store from './redux/store';
-import { CssBaseline, Box, CircularProgress } from '@mui/material';
+import { CssBaseline, Box } from '@mui/material';
+import StockFlowLoader from './components/StockFlowLoader';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { fetchProducts } from './redux/productsSlice';
@@ -115,7 +116,7 @@ function AppContent() {
   // Platform (SaaS owner) console: its own full-screen layout, sign-in and session.
   if (location.pathname === '/platform' || location.pathname.startsWith('/platform/')) {
     return (
-      <Suspense fallback={<Box sx={{ display: 'grid', placeItems: 'center', minHeight: '100vh' }}><CircularProgress aria-label="Loading" /></Box>}>
+      <Suspense fallback={<StockFlowLoader fullScreen label="Loading console" />}>
         <Routes><Route path="/platform/*" element={<PlatformApp />} /></Routes>
       </Suspense>
     );
@@ -128,14 +129,10 @@ function AppContent() {
           two fixed app bars and doubled the admin notification polling. */}
       <Box sx={{ width: '100%', p: { xs: 1, md: 2 } }}>
         <Suspense
-          fallback={
-            <Box sx={{ display: 'grid', placeItems: 'center', minHeight: '50vh' }}>
-              <CircularProgress aria-label="Loading page" />
-            </Box>
-          }
+          fallback={<StockFlowLoader label="Loading page" />}
         >
           {authStatus === 'checking' ? (
-            <Box sx={{ display: 'grid', placeItems: 'center', minHeight: '50vh' }}><CircularProgress aria-label="Checking session" /></Box>
+            <StockFlowLoader fullScreen label="Starting StockFlow" />
           ) : <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/login" element={<Login />} />
