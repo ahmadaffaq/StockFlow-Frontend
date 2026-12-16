@@ -26,6 +26,7 @@ import { StatCard, CustomerCell, RiskChip, AgingBar, bucketColor } from '../comp
 import { hasStaffPermission } from '../utils/staffPermissions';
 import { AGING_BUCKETS, buildReceivables, summarizeReceivables } from '../utils/receivables';
 import { formatMoney } from '../utils/businessProfile';
+import BalanceCheck from '../components/receivables/BalanceCheck';
 import { localDateKey } from '../utils/money';
 import { downloadReportPdf, pdfMoney } from '../utils/reportPdf';
 
@@ -212,6 +213,7 @@ const OutstandingBalances = () => {
 
       {notice && <Alert severity={notice.severity} sx={{ mb: 2 }} onClose={() => setNotice(null)}>{notice.message}</Alert>}
       {warning && <Alert severity="warning" sx={{ mb: 2 }}>{warning}</Alert>}
+      <BalanceCheck rows={loading ? [] : rows} isAdmin={isAdmin} onDone={reload} />
 
       {/* Summary */}
       <Grid container spacing={2} sx={{ mb: 2 }}>

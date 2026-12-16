@@ -26,6 +26,7 @@ import { StatCard, CustomerCell, StatusChip } from '../components/receivables/Re
 import { hasStaffPermission } from '../utils/staffPermissions';
 import { buildReceivables, summarizeReceivables } from '../utils/receivables';
 import { formatMoney } from '../utils/businessProfile';
+import BalanceCheck from '../components/receivables/BalanceCheck';
 import { downloadReportPdf, pdfMoney, pdfDate } from '../utils/reportPdf';
 
 const STATUS_FILTERS = [
@@ -206,6 +207,7 @@ const CustomerLedger = () => {
 
       {notice && <Alert severity={notice.severity} sx={{ mb: 2 }} onClose={() => setNotice(null)}>{notice.message}</Alert>}
       {warning && <Alert severity="warning" sx={{ mb: 2 }}>{warning}</Alert>}
+      <BalanceCheck rows={loading ? [] : rows} isAdmin={isAdmin} onDone={reload} />
 
       {/* Summary */}
       <Grid container spacing={2} sx={{ mb: 3 }}>
