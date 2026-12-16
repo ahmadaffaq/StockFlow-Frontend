@@ -662,7 +662,7 @@ const AdminSalesReport = () => {
 
   return (
     <Fade in timeout={300}>
-      <Box sx={{ maxWidth: 1600, mx: 'auto', px: { xs: 0.5, sm: 1, md: 2 }, py: { xs: 1, md: 2 } }}>
+      <Box sx={{ width: '100%', px: { xs: 0.5, sm: 1, md: 2 }, py: { xs: 1, md: 2 } }}>
 
         {/* Header */}
         <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'flex-end' }} spacing={2} sx={{ mb: 2.5 }}>

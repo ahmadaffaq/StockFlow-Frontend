@@ -1,943 +1,784 @@
-import React, { useEffect, useState } from 'react';
-import { Box, Paper, Typography, Table, TableBody, TableCell, TableContainer, TableHead, Fade, TableRow, Button, TextField, Grid, Chip, Dialog, DialogTitle, DialogContent, DialogActions, IconButton, Alert, useTheme, useMediaQuery, InputAdornment, TablePagination } from '@mui/material';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Box, Paper, Typography, Table, TableBody, TableCell, TableContainer, TableHead, TableFooter, Fade, TableRow, Button,
+  TextField, Grid, Chip, Dialog, DialogTitle, DialogContent, DialogActions, IconButton, useTheme, useMediaQuery,
+  InputAdornment, TablePagination, MenuItem, Stack, Collapse, Tooltip, Divider,
+} from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import SearchIcon from '@mui/icons-material/Search';
 import PrintIcon from '@mui/icons-material/Print';
 import CloseIcon from '@mui/icons-material/Close';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import FilterAltOffIcon from '@mui/icons-material/FilterAltOff';
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
+import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined';
+import AssignmentReturnOutlinedIcon from '@mui/icons-material/AssignmentReturnOutlined';
 import API from '../api/api';
-import { useDarkMode } from '../context/DarkModeContext';
 import { useSearchParams } from 'react-router-dom';
-import { getBusinessHeaderHtml, currencyPrefix } from '../utils/businessProfile';
-import { toNumber, roundMoney, moneyEquals, startOfLocalDay, endOfLocalDay } from '../utils/money';
+import { getBusinessHeaderHtml, currencyPrefix, escapeHtml, formatMoney } from '../utils/businessProfile';
+import { toNumber, roundMoney, moneyEquals, startOfLocalDay, endOfLocalDay, saleNetAmount, localDateKey } from '../utils/money';
+import { downloadReportPdf, pdfDate, pdfMoney } from '../utils/reportPdf';
 
 // ── Refund money helpers (same logic as SellerRefunds) ──────────────────────
 // Date of a refund event (falls back to the sale date for old records without one).
 const refundDateOf = (refund, sale) => new Date(refund?.createdAt || refund?.date || refund?.refundedAt || sale?.createdAt);
 
-// Original invoice total: line totals after line discounts, minus the invoice-level discount.
-const saleOriginalTotal = (sale) => roundMoney(
-	(sale?.items || []).reduce((total, item) => total + toNumber(item.perPiecePrice) * toNumber(item.quantity) - toNumber(item.discount), 0)
-	- toNumber(sale?.discountAmount)
-);
-
 // Net price per piece actually charged for a product: line discount spread over the
 // line's pieces, then the invoice-level discount spread over the item subtotal.
 const saleUnitNetPrice = (sale, refundItem) => {
-	const key = String(refundItem.productId || '');
-	const lines = (sale?.items || []).filter(l => (key && String(l.productId || l._id || '') === key) || (!key && refundItem.SKU && l.SKU === refundItem.SKU));
-	const qty = lines.reduce((s, l) => s + toNumber(l.quantity), 0);
-	if (!qty) return toNumber(refundItem.perPiecePrice || refundItem.price);
-	const lineNet = lines.reduce((s, l) => s + toNumber(l.perPiecePrice) * toNumber(l.quantity) - toNumber(l.discount), 0);
-	const itemsNet = (sale.items || []).reduce((s, l) => s + toNumber(l.perPiecePrice) * toNumber(l.quantity) - toNumber(l.discount), 0);
-	const invoiceDiscountRatio = itemsNet > 0 ? Math.min(1, toNumber(sale.discountAmount) / itemsNet) : 0;
-	return Math.max(0, (lineNet / qty) * (1 - invoiceDiscountRatio));
+  const key = String(refundItem.productId || '');
+  const lines = (sale?.items || []).filter(l => (key && String(l.productId || l._id || '') === key) || (!key && refundItem.SKU && l.SKU === refundItem.SKU));
+  const qty = lines.reduce((s, l) => s + toNumber(l.quantity), 0);
+  if (!qty) return toNumber(refundItem.perPiecePrice || refundItem.price);
+  const lineNet = lines.reduce((s, l) => s + toNumber(l.perPiecePrice) * toNumber(l.quantity) - toNumber(l.discount), 0);
+  const itemsNet = (sale.items || []).reduce((s, l) => s + toNumber(l.perPiecePrice) * toNumber(l.quantity) - toNumber(l.discount), 0);
+  const invoiceDiscountRatio = itemsNet > 0 ? Math.min(1, toNumber(sale.discountAmount) / itemsNet) : 0;
+  return Math.max(0, (lineNet / qty) * (1 - invoiceDiscountRatio));
 };
 
 // Per-line refund amounts. Uses the amount stored by the server when present; otherwise the
 // discounted unit price. When the refund has a stored total, lines are scaled to sum to it.
 const refundLineAmounts = (refund, sale) => {
-	const items = refund?.items || [];
-	const raw = items.map(item => {
-		const stored = item.refundAmount ?? item.lineRefundAmount ?? item.amount;
-		if (stored !== undefined && stored !== null) return roundMoney(stored);
-		return roundMoney(saleUnitNetPrice(sale, item) * toNumber(item.quantity));
-	});
-	if (refund?.totalRefundAmount === undefined || refund?.totalRefundAmount === null) return raw;
-	const total = roundMoney(refund.totalRefundAmount);
-	const rawSum = roundMoney(raw.reduce((s, v) => s + v, 0));
-	if (rawSum <= 0 || moneyEquals(rawSum, total)) return raw;
-	const scaled = raw.map(v => roundMoney(v * total / rawSum));
-	scaled[scaled.length - 1] = roundMoney(scaled[scaled.length - 1] + total - scaled.reduce((s, v) => s + v, 0));
-	return scaled;
+  const items = refund?.items || [];
+  const raw = items.map(item => {
+    const stored = item.refundAmount ?? item.lineRefundAmount ?? item.amount;
+    if (stored !== undefined && stored !== null) return roundMoney(stored);
+    return roundMoney(saleUnitNetPrice(sale, item) * toNumber(item.quantity));
+  });
+  if (refund?.totalRefundAmount === undefined || refund?.totalRefundAmount === null) return raw;
+  const total = roundMoney(refund.totalRefundAmount);
+  const rawSum = roundMoney(raw.reduce((s, v) => s + v, 0));
+  if (rawSum <= 0 || moneyEquals(rawSum, total)) return raw;
+  const scaled = raw.map(v => roundMoney(v * total / rawSum));
+  scaled[scaled.length - 1] = roundMoney(scaled[scaled.length - 1] + total - scaled.reduce((s, v) => s + v, 0));
+  return scaled;
 };
 
 // Total of one refund: the stored total when present (even 0), else the sum of its lines.
 const refundTotalOf = (refund, sale) => (
-	refund?.totalRefundAmount !== undefined && refund?.totalRefundAmount !== null
-		? roundMoney(refund.totalRefundAmount)
-		: roundMoney(refundLineAmounts(refund, sale).reduce((s, v) => s + v, 0))
+  refund?.totalRefundAmount !== undefined && refund?.totalRefundAmount !== null
+    ? roundMoney(refund.totalRefundAmount)
+    : roundMoney(refundLineAmounts(refund, sale).reduce((s, v) => s + v, 0))
+);
+const refundQtyOf = (refund) => toNumber(refund?.totalRefundQty) || (refund?.items || []).reduce((s, i) => s + toNumber(i.quantity), 0);
+const methodOf = (refund) => refund?.settlementMethod || refund?.refundMethod || 'Not recorded';
+const METHOD_COLOR = { Cash: 'success', Bank: 'info', 'Customer Credit': 'secondary' };
+const invoiceNo = (sale) => sale?.invoiceNumber || String(sale?._id || '').slice(-6).toUpperCase();
+const itemsText = (refunds) => refunds.flatMap(r => (r.items || []).map(i => `${i.productName || i.SKU || 'Item'} × ${toNumber(i.quantity)}`)).join(', ');
+const latestRefundDate = (sale) => (sale.refunds || []).reduce((latest, r) => {
+  const d = refundDateOf(r, sale);
+  return !Number.isNaN(d.getTime()) && (!latest || d > latest) ? d : latest;
+}, null);
+const shortDate = (date) => (date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) : '-');
+
+const StatCard = ({ label, value, hint, tone = 'primary' }) => (
+  <Paper variant="outlined" sx={{ p: { xs: 1.75, sm: 2.25 }, borderRadius: 3, height: '100%', position: 'relative', overflow: 'hidden' }}>
+    <Box sx={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 4, bgcolor: `${tone}.main` }} />
+    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase' }}>{label}</Typography>
+    <Typography sx={{ fontWeight: 800, fontSize: { xs: '1.15rem', sm: '1.45rem' }, mt: 0.5, lineHeight: 1.2, wordBreak: 'break-word' }}>{value}</Typography>
+    {hint && <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', mt: 0.75 }}>{hint}</Typography>}
+  </Paper>
+);
+
+const DetailLine = ({ label, children }) => (
+  <Stack direction="row" justifyContent="space-between" spacing={2} sx={{ py: 0.5 }}>
+    <Typography variant="body2" sx={{ color: 'text.secondary', flexShrink: 0 }}>{label}</Typography>
+    <Typography variant="body2" component="div" sx={{ fontWeight: 600, textAlign: 'right', minWidth: 0, overflowWrap: 'anywhere' }}>{children}</Typography>
+  </Stack>
 );
 
 const AdminRefunds = () => {
-	const { darkMode } = useDarkMode();
-	const theme = useTheme();
-	const isSm = useMediaQuery(theme.breakpoints.down('sm'));
-	const [searchParams] = useSearchParams();
-	const [refundSales, setRefundSales] = useState([]);
-	const [sellersById, setSellersById] = useState({});
-	const [searchTerm, setSearchTerm] = useState('');
-	const [page, setPage] = useState(0);
-	const [startDate, setStartDate] = useState('');
-	const [endDate, setEndDate] = useState('');
-	const [filteredRefunds, setFilteredRefunds] = useState([]);
-	const [viewDialogOpen, setViewDialogOpen] = useState(false);
-	const [selectedRefund, setSelectedRefund] = useState(null);
-	const [highlightId, setHighlightId] = useState('');
-	const [highlightUntil, setHighlightUntil] = useState(0);
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down('lg'));
+  const isPhone = useMediaQuery(theme.breakpoints.down('sm'));
+  const [searchParams] = useSearchParams();
+  const [refundSales, setRefundSales] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [sellersById, setSellersById] = useState({});
+  const [searchTerm, setSearchTerm] = useState('');
+  const [methodFilter, setMethodFilter] = useState('');
+  const [sellerFilter, setSellerFilter] = useState('');
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(10);
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [expandedId, setExpandedId] = useState(null);
+  const [viewDialogOpen, setViewDialogOpen] = useState(false);
+  const [selectedRefund, setSelectedRefund] = useState(null);
+  const [highlightId, setHighlightId] = useState('');
+  const [highlightUntil, setHighlightUntil] = useState(0);
+  const [reloadKey, setReloadKey] = useState(0);
 
-	useEffect(() => {
-		const fetch = async () => {
-			try {
-				const res = await API.get('/sales', {  });
-				const list = Array.isArray(res.data) ? res.data : [];
-				const filtered = list.filter(s => Array.isArray(s.refunds) && s.refunds.length > 0);
-				console.log('Refund Sales:', filtered);
-				setRefundSales(filtered);
-			} catch (e) {
-				console.error('Error fetching refunds:', e);
-				setRefundSales([]);
-			}
-		};
-		fetch();
-		const fetchSellers = async () => {
-			try {
-				const res = await API.get('/users/sellers', {  });
-				const list = Array.isArray(res.data) ? res.data : [];
-				const map = {};
-				list.forEach(u => { const key = u?._id || u?.id; if (key) map[key] = u; });
-				setSellersById(map);
-			} catch (e) { setSellersById({}); }
-		};
-		fetchSellers();
-		const onChanged = () => fetch();
-		window.addEventListener('sales:changed', onChanged);
-		return () => window.removeEventListener('sales:changed', onChanged);
-	}, []);
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const res = await API.get('/sales');
+        const list = Array.isArray(res.data) ? res.data : [];
+        setRefundSales(list.filter(s => Array.isArray(s.refunds) && s.refunds.length > 0));
+      } catch (e) {
+        console.error('Error fetching refunds:', e);
+        setRefundSales([]);
+      } finally {
+        setLoading(false);
+      }
+    };
+    load();
+    const fetchSellers = async () => {
+      try {
+        const res = await API.get('/users/sellers');
+        const list = Array.isArray(res.data) ? res.data : [];
+        const map = {};
+        list.forEach(u => { const key = u?._id || u?.id; if (key) map[key] = u; });
+        setSellersById(map);
+      } catch { setSellersById({}); }
+    };
+    fetchSellers();
+    const onChanged = () => load();
+    window.addEventListener('sales:changed', onChanged);
+    return () => window.removeEventListener('sales:changed', onChanged);
+  }, [reloadKey]);
 
-	// Handle highlight from URL query parameter
-	useEffect(() => {
-		const highlight = searchParams.get('highlight');
-		const type = searchParams.get('type');
-		if (highlight && type === 'refund') {
-			setHighlightId(highlight);
-			setHighlightUntil(Date.now() + 6000); // blink for 6 seconds
-			setTimeout(() => {
-				const el = document.getElementById(`refund-${highlight}`);
-				if (el && typeof el.scrollIntoView === 'function') {
-					el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-				}
-			}, 100);
-			// Clear highlight after the blink period
-			setTimeout(() => setHighlightId(''), 6000);
-		}
-	}, [searchParams]);
+  // Handle highlight from URL query parameter
+  useEffect(() => {
+    const highlight = searchParams.get('highlight');
+    const type = searchParams.get('type');
+    if (highlight && type === 'refund') {
+      setHighlightId(highlight);
+      setHighlightUntil(Date.now() + 6000);
+      setTimeout(() => {
+        const el = document.getElementById(`refund-${highlight}`);
+        if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 300);
+      setTimeout(() => setHighlightId(''), 6000);
+    }
+  }, [searchParams]);
 
-	// Filter refunds based on search and date range
-	useEffect(() => {
-		let filtered = refundSales;
+  const sellerName = (sale) => sellersById[sale.sellerId]?.username || sale.sellerName || sale.cashierName || '-';
 
-		// Apply search filter
-		if (searchTerm.trim()) {
-			const term = searchTerm.toLowerCase();
-			filtered = filtered.filter(s => {
-				const invoiceMatch = String(s.invoiceNumber || s._id).toLowerCase().includes(term);
-				const sellerMatch = (s.sellerName || '').toLowerCase().includes(term);
-				const cashierMatch = (s.cashierName || '').toLowerCase().includes(term);
-				const customerMatch = (s.customerName || '').toLowerCase().includes(term);
-				const productsMatch = (s.refunds || []).some(r =>
-					r.items.some(i => (i.productName || '').toLowerCase().includes(term))
-				);
-				return invoiceMatch || sellerMatch || cashierMatch || customerMatch || productsMatch;
-			});
-		}
+  const sellerOptions = useMemo(() => {
+    const map = new Map();
+    refundSales.forEach((s) => {
+      const id = String(s.sellerId || '');
+      if (id && !map.has(id)) map.set(id, sellersById[id]?.username || s.sellerName || 'Seller');
+    });
+    return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [refundSales, sellersById]);
 
-		// Apply date filter by REFUND date (local day bounds). Each sale keeps only the refunds
-		// made in the range, so per-row and report totals cover that period only.
-		if (startDate || endDate) {
-			const start = startDate ? startOfLocalDay(startDate) : null;
-			const end = endDate ? endOfLocalDay(endDate) : null;
-			filtered = filtered
-				.map(s => {
-					const refunds = (s.refunds || []).filter(r => {
-						const d = refundDateOf(r, s);
-						return (!start || d >= start) && (!end || d <= end);
-					});
-					return refunds.length ? { ...s, refunds, _sourceSale: s } : null;
-				})
-				.filter(Boolean);
-		}
+  // Filter by search, seller, refund method and REFUND date (local day bounds). Each
+  // sale keeps only the refunds that match, so per-row and report totals cover them only.
+  const filteredRefunds = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    const start = startDate ? startOfLocalDay(startDate) : null;
+    const end = endDate ? endOfLocalDay(endDate) : null;
+    return refundSales
+      .filter((s) => !sellerFilter || String(s.sellerId || '') === sellerFilter)
+      .filter((s) => {
+        if (!term) return true;
+        return [s.invoiceNumber, s._id, s.sellerName, s.cashierName, s.customerName, s.customerContact]
+          .some((v) => String(v || '').toLowerCase().includes(term))
+          || (s.refunds || []).some(r => (r.items || []).some(i => String(i.productName || i.SKU || '').toLowerCase().includes(term))
+            || String(r.reason || '').toLowerCase().includes(term));
+      })
+      .map((s) => {
+        const refunds = (s.refunds || []).filter((r) => {
+          const d = refundDateOf(r, s);
+          return (!start || d >= start) && (!end || d <= end) && (!methodFilter || methodOf(r) === methodFilter);
+        });
+        if (!refunds.length) return null;
+        return refunds.length === (s.refunds || []).length ? s : { ...s, refunds, _sourceSale: s };
+      })
+      .filter(Boolean)
+      .sort((a, b) => (latestRefundDate(b)?.getTime() ?? 0) - (latestRefundDate(a)?.getTime() ?? 0));
+  }, [refundSales, searchTerm, sellerFilter, methodFilter, startDate, endDate]);
 
-		setFilteredRefunds(filtered);
-	}, [searchTerm, startDate, endDate, refundSales]);
+  useEffect(() => { setPage(0); setExpandedId(null); }, [searchTerm, startDate, endDate, methodFilter, sellerFilter]);
 
-	useEffect(() => { setPage(0); }, [searchTerm, startDate, endDate]);
+  // Refund total of the refunds shown on a row (only those inside the filters).
+  const calculateTotalRefund = (sale) => roundMoney((sale.refunds || []).reduce((total, refund) => total + refundTotalOf(refund, sale._sourceSale || sale), 0));
+  // Invoice value before ANY refund: the server lowers netAmount by each refund.
+  const calculateOriginalTotal = (sale) => {
+    const full = sale._sourceSale || sale;
+    return roundMoney(saleNetAmount(full) + (full.refunds || []).reduce((t, r) => t + refundTotalOf(r, full), 0));
+  };
 
-	// Calculate total refund price for a sale (use stored totalRefundAmount when present)
-	const calculateTotalRefund = (sale) => roundMoney(
-		(sale.refunds || []).reduce((total, refund) => total + refundTotalOf(refund, sale), 0)
-	);
+  const totals = useMemo(() => {
+    const t = { amount: 0, events: 0, invoices: filteredRefunds.length, qty: 0, cashBank: 0, credit: 0, byMethod: {} };
+    filteredRefunds.forEach((s) => (s.refunds || []).forEach((r) => {
+      const amount = refundTotalOf(r, s._sourceSale || s);
+      const method = methodOf(r);
+      t.amount += amount;
+      t.events += 1;
+      t.qty += refundQtyOf(r);
+      if (method === 'Cash' || method === 'Bank') t.cashBank += amount;
+      if (method === 'Customer Credit') t.credit += amount;
+      t.byMethod[method] = roundMoney((t.byMethod[method] || 0) + amount);
+    }));
+    t.amount = roundMoney(t.amount); t.cashBank = roundMoney(t.cashBank); t.credit = roundMoney(t.credit);
+    return t;
+  }, [filteredRefunds]);
 
-	// Calculate original invoice total (including the invoice-level discount)
-	const calculateOriginalTotal = (sale) => saleOriginalTotal(sale);
+  const periodLabel = startDate || endDate ? `${startDate || 'start'} to ${endDate || 'today'}` : 'All dates';
+  const filterLabel = [
+    periodLabel,
+    sellerFilter ? (sellerOptions.find(([id]) => id === sellerFilter)?.[1] || 'Seller') : 'All sellers',
+    methodFilter || 'All methods',
+  ].join(' · ');
 
-	// Handle view refund dialog (the invoice view/print shows every refund on the sale,
-	// not only those inside the date filter)
-	const handleViewRefund = (refund) => {
-		setSelectedRefund(refund?._sourceSale || refund);
-		setViewDialogOpen(true);
-	};
+  const handleViewRefund = (refund) => {
+    setSelectedRefund(refund?._sourceSale || refund);
+    setViewDialogOpen(true);
+  };
 
-	// Print refund invoice
-	const handlePrintRefund = (rowSale) => {
-		const sale = rowSale?._sourceSale || rowSale;
-		const totalRefund = calculateTotalRefund(sale);
-		const originalTotal = calculateOriginalTotal(sale);
+  // Print refund invoice (all refunds on the sale, 80mm receipt).
+  const handlePrintRefund = (rowSale) => {
+    const sale = rowSale?._sourceSale || rowSale;
+    const totalRefund = calculateTotalRefund(sale);
+    const originalTotal = calculateOriginalTotal(sale);
+    let sn = 0;
+    const rowsHtml = (sale.refunds || []).map((refund) => {
+      const lineAmounts = refundLineAmounts(refund, sale);
+      return (refund.items || []).map((item, itemIdx) => {
+        sn += 1;
+        return `<tr>
+          <td>${sn}</td>
+          <td>${escapeHtml(item.productName || '-')}</td>
+          <td class="text-right">${toNumber(item.quantity)}</td>
+          <td class="text-right">${toNumber(item.perPiecePrice || item.price).toLocaleString()}</td>
+          <td class="text-right">${toNumber(lineAmounts[itemIdx]).toLocaleString()}</td>
+          <td class="text-right" style="font-size:7px;">${escapeHtml(refund.reason || '-')}</td>
+        </tr>`;
+      }).join('');
+    }).join('');
+    const methods = [...new Set((sale.refunds || []).map(methodOf))].join(', ');
+    const lastDate = latestRefundDate(sale) || new Date();
 
-		const printContent = `
-      <html>
-        <head>
-          <title>Refund Invoice #${sale._id?.substr(-6) || sale.invoiceNumber || ''}</title>
-          <style>
-            /* Base styles for all media */
-            * {
-              margin: 0;
-              padding: 0;
-              box-sizing: border-box;
-            }
-            
-            html {
-              display: flex;
-              justify-content: center;
-              background: #f0f0f0;
-            }
-            
-            body {
-              font-family: 'Courier New', monospace;
-              margin: 0;
-              padding: 8px;
-              color: #333;
-              background: white;
-            }
-            
-            .header {
-              text-align: center;
-              margin-bottom: 12px;
-              border-bottom: 2px solid #000;
-              padding-bottom: 8px;
-            }
-            
-            .header h1 {
-              margin: 0 0 4px 0;
-              font-size: 14px;
-              font-weight: bold;
-            }
-            
-            .header p {
-              margin: 2px 0;
-              font-size: 9px;
-            }
-            
-            .invoice-info {
-              margin: 8px 0;
-              font-size: 9px;
-            }
-            
-            .invoice-info div {
-              margin: 2px 0;
-            }
-            
-            .invoice-info strong {
-              font-weight: bold;
-            }
-            
-            table {
-              width: 100%;
-              border-collapse: collapse;
-              margin: 8px 0;
-              font-size: 9px;
-            }
-            
-            th {
-              background: #f5f5f5;
-              border-top: 1px solid #000;
-              border-bottom: 1px solid #000;
-              padding: 4px 2px;
-              text-align: left;
-              font-weight: bold;
-              font-size: 8px;
-            }
-            
-            td {
-              padding: 4px 2px;
-              border-bottom: 1px solid #eee;
-              font-size: 8px;
-            }
-            
-            tr:last-child td {
-              border-bottom: 1px solid #000;
-            }
-            
-            .text-right {
-              text-align: right !important;
-            }
-            
-            .total-row {
-              border-top: 2px solid #000;
-              border-bottom: 2px solid #000;
-              font-weight: bold;
-              background: #f9f9f9;
-            }
-            
-            .total-amount {
-              font-weight: bold;
-              font-size: 10px;
-            }
-            
-            .payment-info {
-              margin-top: 8px;
-            }
-            
-            .payment-info div {
-              margin: 2px 0;
-              font-size: 9px;
-              display: flex;
-              justify-content: space-between;
-            }
-            
-            .footer {
-              text-align: center;
-              margin-top: 12px;
-              font-size: 10px;
-              font-weight: bold;
-            }
-            
-            /* PRINT STYLES - 80mm Thermal Printer */
-            @media print {
-              @page {
-                size: 80mm auto;
-                margin: 0mm;
-              }
-              
-              html {
-                background: white;
-                display: block;
-              }
-              
-              body {
-                width: 80mm;
-                margin: 0;
-                padding: 3px 2px;
-                font-size: 10px;
-                background: white;
-              }
-              
-              .header h1 {
-                font-size: 12px;
-              }
-              
-              .header p {
-                font-size: 8px;
-              }
-              
-              .invoice-info {
-                font-size: 8px;
-              }
-              
-              table {
-                font-size: 8px;
-              }
-              
-              th, td {
-                padding: 3px 1px;
-                font-size: 7px;
-              }
-              
-              .payment-info div {
-                font-size: 8px;
-              }
-              
-              .footer {
-                font-size: 8px;
-              }
-            }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            ${getBusinessHeaderHtml(sale)}
-          </div>
+    const printContent = `<!DOCTYPE html><html><head><meta charset="utf-8" />
+      <title>Refund invoice #${escapeHtml(invoiceNo(sale))}</title>
+      <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html { display: flex; justify-content: center; background: #f0f0f0; }
+        body { font-family: 'Courier New', monospace; padding: 8px; color: #333; background: white; }
+        .header { text-align: center; margin-bottom: 12px; border-bottom: 2px solid #000; padding-bottom: 8px; }
+        .header h1 { margin: 0 0 4px 0; font-size: 14px; }
+        .header p { margin: 2px 0; font-size: 9px; }
+        .invoice-info { margin: 8px 0; font-size: 9px; } .invoice-info div { margin: 2px 0; }
+        table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 9px; }
+        th { background: #f5f5f5; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 4px 2px; text-align: left; font-size: 8px; }
+        td { padding: 4px 2px; border-bottom: 1px solid #eee; font-size: 8px; }
+        .text-right { text-align: right !important; }
+        .total-row { border-top: 2px solid #000; font-weight: bold; background: #f9f9f9; }
+        .footer { text-align: center; margin-top: 12px; font-size: 10px; font-weight: bold; }
+        @media print {
+          @page { size: 80mm auto; margin: 0mm; }
+          html { background: white; display: block; }
+          body { width: 80mm; padding: 3px 2px; font-size: 10px; }
+          th, td { padding: 3px 1px; font-size: 7px; }
+        }
+      </style></head><body>
+      <div class="header">${getBusinessHeaderHtml(sale)}</div>
+      <div class="invoice-info">
+        <div><strong>REFUND · Invoice #</strong>${escapeHtml(invoiceNo(sale))}</div>
+        <div><strong>Sold:</strong> ${escapeHtml(new Date(sale.createdAt || Date.now()).toLocaleString())}</div>
+        <div><strong>Refunded:</strong> ${escapeHtml(lastDate.toLocaleString())} · ${escapeHtml(methods)}</div>
+        <div><strong>Seller:</strong> ${escapeHtml(sellerName(sale))}</div>
+        <div><strong>Customer:</strong> ${escapeHtml(sale.customerName || '-')} | <strong>Contact:</strong> ${escapeHtml(sale.customerContact || '-')}</div>
+      </div>
+      <table>
+        <thead><tr><th>S/N</th><th>Item</th><th class="text-right">Qty</th><th class="text-right">Rate</th><th class="text-right">Amount</th><th class="text-right">Reason</th></tr></thead>
+        <tbody>
+          ${rowsHtml}
+          <tr class="total-row"><td colspan="4">Original total</td><td class="text-right">${escapeHtml(currencyPrefix())}${originalTotal.toLocaleString()}</td><td></td></tr>
+          <tr class="total-row"><td colspan="4">Total refund</td><td class="text-right" style="color:#d32f2f;">${escapeHtml(currencyPrefix())}${totalRefund.toLocaleString()}</td><td></td></tr>
+          <tr class="total-row"><td colspan="4">Final total</td><td class="text-right">${escapeHtml(currencyPrefix())}${roundMoney(originalTotal - totalRefund).toLocaleString()}</td><td></td></tr>
+        </tbody>
+      </table>
+      <div class="footer">Thank you for your business!</div>
+      </body></html>`;
 
-          <div class="invoice-info">
-            <div><strong>Refund Invoice #</strong>${sale._id?.substr(-6) || sale.invoiceNumber || ''}</div>
-            <div><strong>Date:</strong> ${new Date(sale.createdAt || Date.now()).toLocaleDateString()} <strong>Time:</strong> ${new Date(sale.createdAt || Date.now()).toLocaleTimeString()}</div>
-            <div><strong>Seller:</strong> ${sale.sellerName || sale.cashierName || '-'}</div>
-            <div><strong>Customer:</strong> ${sale.customerName || '-'} | <strong>Contact:</strong> ${sale.customerContact || '-'}</div>
-          </div>
+    const w = window.open('', '_blank');
+    if (!w || !w.document) { alert('Please allow popups for printing'); return; }
+    w.document.write(printContent);
+    w.document.close();
+    setTimeout(() => w.print(), 250);
+  };
 
-          <table>
-            <thead>
-              <tr>
-                <th>S/N</th>
-                <th>Item</th>
-                <th class="text-right">Qty</th>
-                <th class="text-right">Rate</th>
-                <th class="text-right">Amount</th>
-                <th class="text-right">Reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${(sale.refunds || []).map((refund, refIdx) => {
-			const lineAmounts = refundLineAmounts(refund, sale);
-			return (refund.items || []).map((item, itemIdx) => {
-				const itemPrice = Number(item.perPiecePrice || item.price || 0);
-				const itemTotal = lineAmounts[itemIdx];
-				return `
-                    <tr>
-                      <td>${refIdx * 10 + itemIdx + 1}</td>
-                      <td>${(() => { const n = (item.productName || '-'); const w = n.trim().split(/\s+/); return w.length <= 4 ? n : `<span style="display:block;line-height:1.3">${w.slice(0,4).join(' ')}</span><span style="display:block;line-height:1.3">${w.slice(4).join(' ')}</span>`; })()}</td>
-                      <td class="text-right">${item.quantity || 0}</td>
-                      <td class="text-right">${Number(itemPrice || 0).toLocaleString()}</td>
-                      <td class="text-right">${Number(itemTotal).toLocaleString()}</td>
-                      <td class="text-right" style="font-size: 7px;">${refund.reason || '-'}</td>
-                    </tr>
-                  `;
-			}).join('');
-		}).join('')}
-              
-              <tr class="total-row">
-                <td colspan="4">Original Total</td>
-                <td class="text-right total-amount">${currencyPrefix()}${Number(originalTotal).toLocaleString()}</td>
-                <td></td>
-              </tr>
-              <tr class="total-row">
-                <td colspan="4">Total Refund</td>
-                <td class="text-right total-amount" style="color: #d32f2f;">${currencyPrefix()}${Number(totalRefund).toLocaleString()}</td>
-                <td></td>
-              </tr>
-              <tr class="total-row">
-                <td colspan="4">Final Total</td>
-                <td class="text-right total-amount">${currencyPrefix()}${roundMoney(originalTotal - totalRefund).toLocaleString()}</td>
-                <td></td>
-              </tr>
-            </tbody>
-          </table>
+  // Print the filtered list
+  const handlePrintList = () => {
+    if (filteredRefunds.length === 0) { alert('No refunds to print'); return; }
+    const cell = (v, cls = '') => `<td${cls ? ` class="${cls}"` : ''}>${escapeHtml(v)}</td>`;
+    const rowsHtml = filteredRefunds.map((s, idx) => `<tr>
+      ${cell(idx + 1, 'c')}${cell(`#${invoiceNo(s)}`, 'b')}${cell(shortDate(latestRefundDate(s)))}
+      ${cell(s.customerName || 'Walk-in')}${cell(sellerName(s))}${cell(itemsText(s.refunds || []))}
+      ${cell([...new Set((s.refunds || []).map(methodOf))].join(', '))}
+      ${cell((s.refunds || []).reduce((n, r) => n + refundQtyOf(r), 0), 'r')}
+      ${cell(formatMoney(calculateTotalRefund(s)), 'r b red')}
+    </tr>`).join('');
+    const methodRows = Object.entries(totals.byMethod).map(([m, v]) => `<span>${escapeHtml(m)}: <b>${escapeHtml(formatMoney(v))}</b></span>`).join('');
 
-          <div class="footer">Thank you for your business!</div>
-        </body>
-      </html>
-    `;
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8" /><title>Refunds report</title>
+      <style>
+        * { box-sizing: border-box; }
+        body { font-family: Arial, sans-serif; color: #222; margin: 24px; font-size: 11.5px; }
+        .head { display: flex; justify-content: space-between; border-bottom: 3px solid #d32f2f; padding-bottom: 10px; margin-bottom: 12px; }
+        .head h1 { font-size: 18px; margin: 0 0 4px; } .head p { margin: 2px 0; color: #555; }
+        .title { text-align: right; } .title h2 { margin: 0; color: #c62828; font-size: 18px; }
+        .cards { display: flex; gap: 8px; margin-bottom: 12px; }
+        .card { flex: 1; border: 1px solid #e3e6ee; border-radius: 6px; padding: 8px 10px; }
+        .card span { display: block; color: #666; font-size: 10px; text-transform: uppercase; } .card b { font-size: 14px; }
+        .methods { margin-bottom: 10px; color: #555; } .methods span { margin-right: 18px; }
+        table { width: 100%; border-collapse: collapse; }
+        th { background: #c62828; color: #fff; text-align: left; padding: 6px 7px; font-size: 10.5px; }
+        td { padding: 5px 7px; border-bottom: 1px solid #eee; vertical-align: top; }
+        tr:nth-child(even) td { background: #fafafa; }
+        tfoot td { font-weight: bold; background: #ffebee; border-top: 2px solid #c62828; }
+        .r { text-align: right; } .c { text-align: center; } .b { font-weight: bold; } .red { color: #c62828; }
+        @media print { body { margin: 10mm; } tr { page-break-inside: avoid; } }
+      </style></head><body>
+      <div class="head"><div>${getBusinessHeaderHtml()}</div>
+        <div class="title"><h2>REFUNDS REPORT</h2><p>${escapeHtml(filterLabel)}</p><p>Generated ${escapeHtml(new Date().toLocaleString())}</p></div></div>
+      <div class="cards">
+        <div class="card"><span>Refunded</span><b>${escapeHtml(formatMoney(totals.amount))}</b><br/>${totals.events} refunds on ${totals.invoices} invoices</div>
+        <div class="card"><span>Paid back (cash / bank)</span><b>${escapeHtml(formatMoney(totals.cashBank))}</b></div>
+        <div class="card"><span>As customer credit</span><b>${escapeHtml(formatMoney(totals.credit))}</b></div>
+        <div class="card"><span>Items returned</span><b>${totals.qty}</b> pcs</div>
+      </div>
+      <div class="methods">${methodRows}</div>
+      <table><thead><tr>
+        <th class="c">#</th><th>Invoice</th><th>Refunded on</th><th>Customer</th><th>Seller</th><th>Items returned</th><th>Method</th><th class="r">Qty</th><th class="r">Amount</th>
+      </tr></thead>
+      <tbody>${rowsHtml}</tbody>
+      <tfoot><tr><td colspan="7" class="r">Total · ${totals.invoices} invoices</td><td class="r">${totals.qty}</td><td class="r">${escapeHtml(formatMoney(totals.amount))}</td></tr></tfoot>
+      </table></body></html>`;
+    const printWindow = window.open('', '_blank');
+    if (!printWindow || !printWindow.document) { alert('Please allow popups for printing'); return; }
+    printWindow.document.write(html);
+    printWindow.document.close();
+    setTimeout(() => printWindow.print(), 250);
+  };
 
-		const w = window.open('', '_blank');
-		if (!w || !w.document) {
-			alert('Please allow popups for printing');
-			return;
-		}
-		w.document.write(printContent);
-		w.document.close();
-		setTimeout(() => w.print(), 250);
-	};
+  const handleDownloadPdf = () => {
+    downloadReportPdf({
+      title: 'Refunds report',
+      subtitle: filterLabel,
+      orientation: 'landscape',
+      fileName: 'refunds-report',
+      summary: [
+        { label: 'Refunded', value: pdfMoney(totals.amount), tone: 'bad' },
+        { label: 'Paid back (cash / bank)', value: pdfMoney(totals.cashBank) },
+        { label: 'As customer credit', value: pdfMoney(totals.credit) },
+        { label: 'Items returned', value: `${totals.qty} pcs` },
+      ],
+      sections: [{
+        head: ['Invoice', 'Refunded on', 'Customer', 'Seller', 'Items returned', 'Method', 'Qty', 'Amount'],
+        body: filteredRefunds.map((s) => [
+          `#${invoiceNo(s)}`, pdfDate(latestRefundDate(s)), s.customerName || 'Walk-in', sellerName(s), itemsText(s.refunds || []),
+          [...new Set((s.refunds || []).map(methodOf))].join(', '), String((s.refunds || []).reduce((n, r) => n + refundQtyOf(r), 0)), pdfMoney(calculateTotalRefund(s)),
+        ]),
+        foot: [`Total · ${totals.invoices}`, '', '', '', '', '', String(totals.qty), pdfMoney(totals.amount)],
+        money: [6, 7],
+      }],
+      note: 'Only refunds inside the chosen dates and method are counted. Cash and bank refunds were paid back; customer credit lowered what the customer owes.',
+    });
+  };
 
-	// Print filtered list
-	const handlePrintList = () => {
-		if (filteredRefunds.length === 0) {
-			alert('No refunds to print');
-			return;
-		}
+  // ── Quick date ranges ──
+  const setQuickRange = (key) => {
+    const today = new Date();
+    const todayKey = localDateKey(today);
+    if (key === 'all') { setStartDate(''); setEndDate(''); return; }
+    if (key === 'today') { setStartDate(todayKey); setEndDate(todayKey); return; }
+    if (key === '7d') { const d = new Date(today); d.setDate(d.getDate() - 6); setStartDate(localDateKey(d)); setEndDate(todayKey); return; }
+    if (key === 'month') { setStartDate(localDateKey(new Date(today.getFullYear(), today.getMonth(), 1))); setEndDate(todayKey); }
+  };
+  const activeRange = (() => {
+    const today = localDateKey(new Date());
+    if (!startDate && !endDate) return 'all';
+    if (endDate !== today) return '';
+    if (startDate === today) return 'today';
+    const d = new Date(); d.setDate(d.getDate() - 6);
+    if (startDate === localDateKey(d)) return '7d';
+    const now = new Date();
+    if (startDate === localDateKey(new Date(now.getFullYear(), now.getMonth(), 1))) return 'month';
+    return '';
+  })();
+  const hasFilters = Boolean(searchTerm || methodFilter || sellerFilter || startDate || endDate);
+  const clearFilters = () => { setSearchTerm(''); setMethodFilter(''); setSellerFilter(''); setStartDate(''); setEndDate(''); };
 
-		const dateRange = startDate || endDate
-			? `From: ${startDate || 'All time'} To: ${endDate || 'Now'}`
-			: 'All Dates';
+  const pageRows = filteredRefunds.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
 
-		const refundsHTML = filteredRefunds.map((s, idx) => {
-			const totalRefund = calculateTotalRefund(s);
-			const refundedItems = (s.refunds || []).map(r => r.items.map(i => i.productName + ' x' + i.quantity).join(', ')).join(' | ');
-			return `
-				<tr>
-					<td style="padding:10px;border-bottom:1px solid #ddd;text-align:center;">${idx + 1}</td>
-					<td style="padding:10px;border-bottom:1px solid #ddd;font-weight:bold;">${s.invoiceNumber || s._id?.slice(-6)}</td>
-					<td style="padding:10px;border-bottom:1px solid #ddd;">${new Date(s.createdAt).toLocaleDateString()}</td>
-					<td style="padding:10px;border-bottom:1px solid #ddd;">${sellersById[s.sellerId]?.username || s.sellerName || '-'}</td>
-					<td style="padding:10px;border-bottom:1px solid #ddd;">${s.cashierName || '-'}</td>
-					<td style="padding:10px;border-bottom:1px solid #ddd;">${s.customerName || '-'}</td>
-					<td style="padding:10px;border-bottom:1px solid #ddd;font-size:11px;">${refundedItems || '-'}</td>
-					<td style="padding:10px;border-bottom:1px solid #ddd;text-align:right;font-weight:bold;color:#d32f2f;">${currencyPrefix()}${totalRefund.toLocaleString()}</td>
-				</tr>
-			`;
-		}).join('');
+  const highlightSx = (sale) => (highlightId && sale._id === highlightId && Date.now() < highlightUntil ? {
+    animation: 'refundBlink 1s linear 5',
+    '@keyframes refundBlink': {
+      '0%, 100%': { backgroundColor: 'transparent' },
+      '50%': { backgroundColor: alpha(theme.palette.error.main, 0.2) },
+    },
+  } : {});
 
-		const printWindow = window.open('', '_blank');
-		if (!printWindow || !printWindow.document) {
-			alert('Please allow popups for printing');
-			return;
-		}
+  const methodChips = (sale) => (
+    <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap">
+      {[...new Set((sale.refunds || []).map(methodOf))].map((m) => (
+        <Chip key={m} label={m} size="small" variant="outlined" color={METHOD_COLOR[m] || 'default'} sx={{ fontWeight: 700 }} />
+      ))}
+    </Stack>
+  );
 
-		printWindow.document.write(`
-			<html>
-				<head>
-					<title>Refunds Report</title>
-					<style>
-						* { margin: 0; padding: 0; }
-						body { font-family: 'Arial', sans-serif; background: #fff; color: #333; padding: 20px; line-height: 1.6; }
-						.header { text-align: center; margin-bottom: 30px; border-bottom: 3px solid #d32f2f; padding-bottom: 15px; }
-						.header h1 { color: #d32f2f; font-size: 24px; margin-bottom: 10px; }
-						.header p { font-size: 13px; margin: 4px 0; }
-						.info-section { background: #f9f9f9; padding: 12px 15px; margin: 15px 0; border-left: 4px solid #d32f2f; }
-						.info-section p { font-size: 13px; margin: 4px 0; }
-						h2 { color: #d32f2f; font-size: 16px; margin-top: 20px; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 2px solid #ddd; }
-						table { width: 100%; border-collapse: collapse; margin: 10px 0; }
-						th { background-color: #d32f2f; color: white; padding: 12px; text-align: left; font-weight: bold; font-size: 13px; }
-						td { padding: 10px; font-size: 12px; }
-						tr:nth-child(even) { background-color: #f9f9f9; }
-						.total-row { background-color: #ffe0e0; font-weight: bold; }
-						.total-row td { padding: 12px; border-top: 2px solid #d32f2f; }
-						@media print {
-							body { padding: 0; }
-							.page-break { page-break-after: always; }
-						}
-					</style>
-				</head>
-				<body>
-					<div class="header">
-						<h1>Refunds Report</h1>
-						<p><strong>Generated:</strong> ${new Date().toLocaleString()}</p>
-					</div>
+  const actions = (sale) => (
+    <Stack direction="row" spacing={0.25} justifyContent="flex-end">
+      <Tooltip title="View refund">
+        <IconButton size="small" color="primary" onClick={(e) => { e.stopPropagation(); handleViewRefund(sale); }} aria-label={`View refund ${invoiceNo(sale)}`}>
+          <VisibilityOutlinedIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      <Tooltip title="Print refund invoice">
+        <IconButton size="small" onClick={(e) => { e.stopPropagation(); handlePrintRefund(sale); }} aria-label={`Print refund ${invoiceNo(sale)}`}>
+          <PrintIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+    </Stack>
+  );
 
-					<div class="info-section">
-						<p><strong>Date Range:</strong> ${dateRange}</p>
-						<p><strong>Invoices with refunds:</strong> ${filteredRefunds.length} | <strong>Refunds:</strong> ${filteredRefunds.reduce((n, s) => n + (s.refunds || []).length, 0)}</p>
-					</div>
+  const details = (sale) => {
+    const full = sale._sourceSale || sale;
+    return (
+      <Grid container spacing={2}>
+        <Grid item xs={12} lg={8}>
+          <Typography variant="overline" sx={{ color: 'text.secondary', fontWeight: 800 }}>Refunds</Typography>
+          <Stack spacing={1}>
+            {(sale.refunds || []).map((refund, idx) => {
+              const lines = refundLineAmounts(refund, full);
+              return (
+                <Box key={refund._id || idx} sx={{ border: 1, borderColor: 'divider', borderRadius: 2, overflow: 'hidden' }}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}
+                    sx={{ px: 1.5, py: 1, bgcolor: 'action.hover' }}>
+                    <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                      {refundDateOf(refund, full).toLocaleString()}
+                    </Typography>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <Chip label={methodOf(refund)} size="small" color={METHOD_COLOR[methodOf(refund)] || 'default'} variant="outlined" />
+                      <Typography variant="body2" sx={{ fontWeight: 800, color: 'error.main' }}>{formatMoney(refundTotalOf(refund, full))}</Typography>
+                    </Stack>
+                  </Stack>
+                  {(refund.items || []).map((item, i) => (
+                    <Stack key={i} direction="row" justifyContent="space-between" spacing={2} sx={{ px: 1.5, py: 0.75, borderTop: 1, borderColor: 'divider' }}>
+                      <Typography variant="body2" noWrap sx={{ minWidth: 0 }}>
+                        {item.productName || item.SKU || 'Item'} <Box component="span" sx={{ color: 'text.secondary' }}>× {toNumber(item.quantity)} @ {formatMoney(item.perPiecePrice || item.price)}</Box>
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{formatMoney(lines[i])}</Typography>
+                    </Stack>
+                  ))}
+                  {refund.reason && (
+                    <Typography variant="caption" sx={{ display: 'block', px: 1.5, py: 0.75, borderTop: 1, borderColor: 'divider', color: 'text.secondary' }}>
+                      Reason: {refund.reason}
+                    </Typography>
+                  )}
+                </Box>
+              );
+            })}
+          </Stack>
+        </Grid>
+        <Grid item xs={12} lg={4}>
+          <Typography variant="overline" sx={{ color: 'text.secondary', fontWeight: 800 }}>Invoice</Typography>
+          <DetailLine label="Sold on">{new Date(full.createdAt).toLocaleString()}</DetailLine>
+          <DetailLine label="Customer">{full.customerName || 'Walk-in'}</DetailLine>
+          {full.customerContact && <DetailLine label="Phone">{full.customerContact}</DetailLine>}
+          <DetailLine label="Seller">{sellerName(full)}</DetailLine>
+          {full.cashierName && <DetailLine label="Cashier">{full.cashierName}</DetailLine>}
+          <Divider sx={{ my: 1 }} />
+          <DetailLine label="Original total">{formatMoney(calculateOriginalTotal(full))}</DetailLine>
+          <DetailLine label="All refunds"><Box component="span" sx={{ color: 'error.main' }}>− {formatMoney(calculateTotalRefund(full))}</Box></DetailLine>
+          <DetailLine label={<b>Invoice now</b>}><b>{formatMoney(saleNetAmount(full))}</b></DetailLine>
+        </Grid>
+      </Grid>
+    );
+  };
 
-					<h2>Refund Details</h2>
-					<table>
-						<thead>
-							<tr>
-								<th style="width:5%">S/N</th>
-								<th style="width:10%">Invoice #</th>
-								<th style="width:10%">Date</th>
-								<th style="width:12%">Seller</th>
-								<th style="width:10%">Cashier</th>
-								<th style="width:15%">Customer</th>
-								<th style="width:28%">Refunded Items</th>
-								<th style="width:15%;text-align:right;">Amount</th>
-							</tr>
-						</thead>
-						<tbody>
-							${refundsHTML}
-							<tr class="total-row">
-								<td colspan="7" style="text-align:right;padding:12px;">TOTAL REFUNDS</td>
-								<td style="text-align:right;padding:12px;">${currencyPrefix()}${filteredRefunds.reduce((sum, s) => sum + calculateTotalRefund(s), 0).toLocaleString()}</td>
-							</tr>
-						</tbody>
-					</table>
+  const emptyState = (
+    <Box sx={{ py: 7, textAlign: 'center', px: 2 }}>
+      <AssignmentReturnOutlinedIcon sx={{ fontSize: 44, color: 'text.disabled' }} />
+      <Typography sx={{ fontWeight: 700, mt: 1 }}>
+        {loading ? 'Loading refunds…' : refundSales.length ? 'No refunds match these filters' : 'No refunds yet'}
+      </Typography>
+      {!loading && refundSales.length > 0 && <Button sx={{ mt: 1.5 }} onClick={clearFilters} startIcon={<FilterAltOffIcon />}>Clear filters</Button>}
+    </Box>
+  );
 
-					<div style="margin-top:30px;text-align:center;font-size:11px;color:#999;">
-						<p>This is an automated report. Please verify with sales records.</p>
-					</div>
-				</body>
-			</html>
-		`);
-		printWindow.document.close();
-		setTimeout(() => printWindow.print(), 250);
-	};
+  const selectedTotal = selectedRefund ? calculateTotalRefund(selectedRefund) : 0;
+  const selectedOriginal = selectedRefund ? calculateOriginalTotal(selectedRefund) : 0;
 
-	const cellSx = {
-		maxWidth: { xs: 80, sm: 120, md: 160, lg: 240 },
-		overflow: 'hidden',
-		textOverflow: 'ellipsis',
-		whiteSpace: 'nowrap',
-		fontSize: { xs: '0.75rem', sm: '0.875rem' },
-		padding: { xs: '6px 8px', sm: '12px 16px' }
-	};
+  return (
+    <Fade in timeout={300}>
+      <Box sx={{ width: '100%', px: { xs: 0.5, sm: 1, md: 2 }, py: { xs: 1, md: 2 } }}>
 
-	return (
-		<Fade in timeout={500}>
-			<Box sx={{
-				maxWidth: { xs: '100%', lg: 1800 },
-				minWidth: 0,
-				boxSizing: 'border-box',
-				overflowX: 'hidden',
-				px: { xs: 1, sm: 1, md: 2 },
-				mt: { xs: 1, sm: 2, md: 3 },
-				pb: 1,
-				background: `linear-gradient(135deg, ${darkMode ? '#1a1a2e' : '#f8f9fa'} 0%, ${darkMode ? '#16213e' : '#e9ecef'} 100%)`,
-				minHeight: '100vh',
-				mx: 'auto',
-				position: 'relative',
-				'&::before': {
-					content: '""',
-					position: 'absolute',
-					top: 0,
-					left: 0,
-					right: 0,
-					height: '4px',
-					background: 'linear-gradient(90deg, #1976d2 0%, #42a5f5 50%, #1976d2 100%)',
-					zIndex: 1
-				}
-			}}>
-				<Paper elevation={6} sx={{
-					p: { xs: 1, sm: 2, md: 4 },
-					borderRadius: { xs: 3, sm: 2, md: 6 },
-					background: `linear-gradient(135deg, ${darkMode ? '#2a2a2a' : '#ffffff'} 0%, ${darkMode ? '#1e1e1e' : '#f8f9fa'} 100%)`,
-					boxShadow: '0 20px 40px rgba(0, 0, 0, 0.15), 0 10px 20px rgba(0, 0, 0, 0.1)',
-					maxWidth: { xs: 'calc(90vw - 16px)', sm: '100%', md: 'calc(106vw - 300px)' },
-					width: '100%',
-					overflowX: 'hidden',
-					mx: 'auto',
-					minWidth: 0,
-					position: 'relative',
-					border: `1px solid ${darkMode ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.05)'}`,
-					'&::before': {
-						content: '""',
-						position: 'absolute',
-						top: 0,
-						left: 0,
-						right: 0,
-						height: '3px',
-						background: 'linear-gradient(90deg, #1976d2 0%, #42a5f5 50%, #1976d2 100%)',
-						borderRadius: '3px 3px 0 0'
-					}
-				}}>
+        {/* Header */}
+        <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'flex-end' }} spacing={2} sx={{ mb: 2.5 }}>
+          <Box>
+            <Typography component="h1" sx={{ fontWeight: 800, fontSize: { xs: '1.5rem', md: '1.9rem' }, lineHeight: 1.2 }}>Refunds</Typography>
+            <Typography sx={{ color: 'text.secondary', mt: 0.5 }}>Items customers returned, how much was refunded and how it was paid back.</Typography>
+          </Box>
+          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
+            <Tooltip title="Refresh">
+              <IconButton onClick={() => { setLoading(true); setReloadKey((k) => k + 1); }} sx={{ border: 1, borderColor: 'divider' }} aria-label="Refresh">
+                <RefreshIcon />
+              </IconButton>
+            </Tooltip>
+            <Button variant="outlined" startIcon={<PrintIcon />} onClick={handlePrintList} disabled={!filteredRefunds.length}>Print</Button>
+            <Button variant="contained" startIcon={<PictureAsPdfOutlinedIcon />} onClick={handleDownloadPdf} disabled={!filteredRefunds.length}>PDF</Button>
+          </Stack>
+        </Stack>
 
-					{/* Header Section - Responsive */}
-					<Box sx={{
-						display: 'flex',
-						alignItems: 'center',
-						justifyContent: 'space-between',
-						mb: { xs: 1.5, sm: 2 },
-						gap: { xs: 1, sm: 2 },
-						flexWrap: 'wrap',
-						flexDirection: { xs: 'column', sm: 'row' },
-						textAlign: { xs: 'center', sm: 'left' },
-						p: { xs: 2, sm: 3 },
-						borderRadius: { xs: 2, sm: 3 },
-						background: `linear-gradient(135deg, ${darkMode ? 'rgba(25, 118, 210, 0.1)' : 'rgba(255, 255, 255, 0.9)'} 0%, ${darkMode ? 'rgba(66, 165, 245, 0.05)' : 'rgba(248, 249, 250, 0.8)'} 100%)`,
-						backdropFilter: 'blur(10px)',
-						border: `1px solid ${darkMode ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.05)'}`,
-						boxShadow: '0 8px 32px rgba(0, 0, 0, 0.1)',
-						position: 'relative',
-						overflow: 'hidden'
-					}}>
-						<img src="/Inventorylogo.png" alt="Inventory Logo" style={{ height: 40, marginRight: 12 }} />						<Typography
-							variant={isSm ? 'h6' : 'h4'}
-							color="primary"
-							sx={{
-								fontWeight: 700,
-								fontSize: { xs: '1.1rem', sm: '1.5rem', md: '2rem' }
-							}}
-						>
-							Refund Invoices (Admin)
-						</Typography>
-					</Box>
+        {/* Summary */}
+        <Grid container spacing={{ xs: 1.5, md: 2 }} sx={{ mb: 2.5 }}>
+          <Grid item xs={6} lg={3}>
+            <StatCard label="Refunded" value={formatMoney(totals.amount)} tone="error"
+              hint={`${totals.events} refund${totals.events === 1 ? '' : 's'} on ${totals.invoices} invoice${totals.invoices === 1 ? '' : 's'}`} />
+          </Grid>
+          <Grid item xs={6} lg={3}>
+            <StatCard label="Paid back" value={formatMoney(totals.cashBank)} tone="success"
+              hint={`Cash ${formatMoney(totals.byMethod.Cash || 0)} · Bank ${formatMoney(totals.byMethod.Bank || 0)}`} />
+          </Grid>
+          <Grid item xs={6} lg={3}>
+            <StatCard label="Customer credit" value={formatMoney(totals.credit)} tone="secondary" hint="Taken off what customers owe" />
+          </Grid>
+          <Grid item xs={6} lg={3}>
+            <StatCard label="Items returned" value={`${totals.qty.toLocaleString()} pcs`} tone="info"
+              hint={totals.byMethod['Not recorded'] ? `${formatMoney(totals.byMethod['Not recorded'])} with no method recorded` : 'Back in stock'} />
+          </Grid>
+        </Grid>
 
-					{/* Search Field */}
-					<TextField
-						placeholder="Search Invoice #, Seller, Cashier, Customer, or Product..."
-						value={searchTerm}
-						onChange={(e) => setSearchTerm(e.target.value)}
-						fullWidth
-						sx={{
-							mb: 2,
-							'& .MuiInputBase-root': {
-								fontSize: { xs: '0.875rem', sm: '1rem' }
-							}
-						}}
-						InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon /></InputAdornment> }}
-					/>
+        {/* Filters */}
+        <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, borderRadius: 3, mb: 2 }}>
+          <Grid container spacing={1.5} alignItems="center">
+            <Grid item xs={12} md={5} lg={4}>
+              <TextField
+                fullWidth size="small" placeholder="Search invoice, customer, seller, product, reason…" value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }}
+              />
+            </Grid>
+            <Grid item xs={6} md={3} lg={2}>
+              <TextField select fullWidth size="small" label="Seller" value={sellerFilter} onChange={(e) => setSellerFilter(e.target.value)}>
+                <MenuItem value="">All sellers</MenuItem>
+                {sellerOptions.map(([id, name]) => <MenuItem key={id} value={id}>{name}</MenuItem>)}
+              </TextField>
+            </Grid>
+            <Grid item xs={6} md={4} lg={2}>
+              <TextField select fullWidth size="small" label="Method" value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)}>
+                <MenuItem value="">All methods</MenuItem>
+                {['Cash', 'Bank', 'Customer Credit', 'Not recorded'].map((m) => <MenuItem key={m} value={m}>{m}</MenuItem>)}
+              </TextField>
+            </Grid>
+            <Grid item xs={6} sm={4} md={3} lg={1.5}>
+              <TextField fullWidth size="small" type="date" label="From" value={startDate} onChange={(e) => setStartDate(e.target.value)} InputLabelProps={{ shrink: true }} />
+            </Grid>
+            <Grid item xs={6} sm={4} md={3} lg={1.5}>
+              <TextField fullWidth size="small" type="date" label="To" value={endDate} onChange={(e) => setEndDate(e.target.value)} InputLabelProps={{ shrink: true }} />
+            </Grid>
+            <Grid item xs={12} sm={4} md={2} lg={1}>
+              <Button fullWidth onClick={clearFilters} disabled={!hasFilters} startIcon={<FilterAltOffIcon />}>Clear</Button>
+            </Grid>
+            <Grid item xs={12}>
+              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
+                {[['today', 'Today'], ['7d', 'Last 7 days'], ['month', 'This month'], ['all', 'All time']].map(([key, label]) => (
+                  <Chip key={key} label={label} size="small" clickable color={activeRange === key ? 'primary' : 'default'} variant={activeRange === key ? 'filled' : 'outlined'} onClick={() => setQuickRange(key)} />
+                ))}
+                <Typography variant="caption" sx={{ color: 'text.secondary', ml: { sm: 1 } }}>Dates filter by the day of the refund.</Typography>
+              </Stack>
+            </Grid>
+          </Grid>
+        </Paper>
 
-					{/* Filters Section - Responsive Grid */}
-					<Box sx={{
-						display: 'grid',
-						gridTemplateColumns: {
-							xs: '1fr',
-							sm: 'repeat(2, 1fr)',
-							md: 'repeat(4, auto)'
-						},
-						gap: { xs: 1.5, sm: 2 },
-						mb: 2,
-						alignItems: 'center'
-					}}>
-						<TextField
-							label="Start Date"
-							type="date"
-							value={startDate}
-							onChange={(e) => setStartDate(e.target.value)}
-							InputLabelProps={{ shrink: true }}
-							size={isSm ? "small" : "medium"}
-							sx={{
-								width: '100%',
-								'& .MuiInputBase-root': {
-									fontSize: { xs: '0.875rem', sm: '1rem' }
-								}
-							}}
-						/>
+        {/* List */}
+        {isMobile ? (
+          <Stack spacing={1.5}>
+            {pageRows.map((sale) => {
+              const open = expandedId === sale._id;
+              return (
+                <Paper key={sale._id} id={`refund-${sale._id}`} variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden', ...highlightSx(sale) }}>
+                  <Box onClick={() => setExpandedId(open ? null : sale._id)} sx={{ p: 2, cursor: 'pointer' }}>
+                    <Stack direction="row" justifyContent="space-between" spacing={1}>
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography sx={{ fontWeight: 800 }} noWrap>{sale.customerName || 'Walk-in'}</Typography>
+                        <Typography variant="caption" sx={{ color: 'text.secondary' }}>#{invoiceNo(sale)} · {shortDate(latestRefundDate(sale))} · {sellerName(sale)}</Typography>
+                      </Box>
+                      <Box sx={{ textAlign: 'right', flexShrink: 0 }}>
+                        <Typography sx={{ fontWeight: 800, color: 'error.main' }}>{formatMoney(calculateTotalRefund(sale))}</Typography>
+                        <Typography variant="caption" sx={{ color: 'text.secondary' }}>{(sale.refunds || []).reduce((n, r) => n + refundQtyOf(r), 0)} pcs</Typography>
+                      </Box>
+                    </Stack>
+                    <Typography variant="body2" sx={{ color: 'text.secondary', mt: 1 }} noWrap>{itemsText(sale.refunds || [])}</Typography>
+                    <Box sx={{ mt: 1.25 }}>{methodChips(sale)}</Box>
+                  </Box>
+                  <Collapse in={open} unmountOnExit><Box sx={{ px: 2, pb: 2 }}>{details(sale)}</Box></Collapse>
+                  <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 1, py: 0.5, borderTop: 1, borderColor: 'divider' }}>
+                    <Button size="small" onClick={() => setExpandedId(open ? null : sale._id)} endIcon={<KeyboardArrowDownIcon sx={{ transform: open ? 'rotate(180deg)' : 'none', transition: '0.2s' }} />}>
+                      {open ? 'Hide details' : 'Details'}
+                    </Button>
+                    {actions(sale)}
+                  </Stack>
+                </Paper>
+              );
+            })}
+            {!pageRows.length && <Paper variant="outlined" sx={{ borderRadius: 3 }}>{emptyState}</Paper>}
+          </Stack>
+        ) : (
+          <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 3 }}>
+            <Table size="small" sx={{ '& td, & th': { px: 1.5 }, '& th': { fontWeight: 800, color: 'text.secondary', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: 0.3, whiteSpace: 'nowrap', py: 1.5 } }}>
+              <TableHead>
+                <TableRow>
+                  <TableCell padding="checkbox" />
+                  <TableCell>Invoice</TableCell>
+                  <TableCell>Customer</TableCell>
+                  <TableCell>Items returned</TableCell>
+                  <TableCell>Seller</TableCell>
+                  <TableCell>Method</TableCell>
+                  <TableCell align="right">Qty</TableCell>
+                  <TableCell align="right">Refunded</TableCell>
+                  <TableCell align="right">Invoice now</TableCell>
+                  <TableCell align="right">Actions</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {pageRows.map((sale) => {
+                  const open = expandedId === sale._id;
+                  const full = sale._sourceSale || sale;
+                  const last = latestRefundDate(sale);
+                  return (
+                    <React.Fragment key={sale._id}>
+                      <TableRow hover id={`refund-${sale._id}`} onClick={() => setExpandedId(open ? null : sale._id)}
+                        sx={{ cursor: 'pointer', '& > td': { borderBottom: open ? 0 : undefined, py: 1.25 }, ...highlightSx(sale) }}>
+                        <TableCell padding="checkbox">
+                          <IconButton size="small" aria-label={open ? 'Hide details' : 'Show details'}>
+                            <KeyboardArrowDownIcon fontSize="small" sx={{ transform: open ? 'rotate(180deg)' : 'none', transition: '0.2s' }} />
+                          </IconButton>
+                        </TableCell>
+                        <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700 }}>#{invoiceNo(sale)}</Typography>
+                          <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                            Refunded {shortDate(last)}{(sale.refunds || []).length > 1 ? ` · ${sale.refunds.length} refunds` : ''}
+                          </Typography>
+                        </TableCell>
+                        <TableCell sx={{ maxWidth: 200 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>{sale.customerName || 'Walk-in'}</Typography>
+                          {sale.customerContact && <Typography variant="caption" sx={{ color: 'text.secondary' }} noWrap component="div">{sale.customerContact}</Typography>}
+                        </TableCell>
+                        <TableCell sx={{ maxWidth: 300 }}>
+                          <Typography variant="body2" noWrap title={itemsText(sale.refunds || [])}>{itemsText(sale.refunds || [])}</Typography>
+                          {(sale.refunds || []).some((r) => r.reason) && (
+                            <Typography variant="caption" sx={{ color: 'text.secondary' }} noWrap component="div">
+                              {(sale.refunds || []).map((r) => r.reason).filter(Boolean).join(' · ')}
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell sx={{ maxWidth: 160 }}><Typography variant="body2" noWrap>{sellerName(sale)}</Typography></TableCell>
+                        <TableCell>{methodChips(sale)}</TableCell>
+                        <TableCell align="right">{(sale.refunds || []).reduce((n, r) => n + refundQtyOf(r), 0)}</TableCell>
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                          <Typography variant="body2" sx={{ fontWeight: 800, color: 'error.main' }}>{formatMoney(calculateTotalRefund(sale))}</Typography>
+                        </TableCell>
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                          <Typography variant="body2">{formatMoney(saleNetAmount(full))}</Typography>
+                          <Typography variant="caption" sx={{ color: 'text.secondary' }}>of {formatMoney(calculateOriginalTotal(full))}</Typography>
+                        </TableCell>
+                        <TableCell align="right">{actions(sale)}</TableCell>
+                      </TableRow>
+                      <TableRow>
+                        <TableCell colSpan={10} sx={{ py: 0, borderBottom: open ? undefined : 0 }}>
+                          <Collapse in={open} unmountOnExit><Box sx={{ py: 2, px: { md: 1 } }}>{details(sale)}</Box></Collapse>
+                        </TableCell>
+                      </TableRow>
+                    </React.Fragment>
+                  );
+                })}
+                {!pageRows.length && <TableRow><TableCell colSpan={10} sx={{ borderBottom: 0 }}>{emptyState}</TableCell></TableRow>}
+              </TableBody>
+              {pageRows.length > 0 && (
+                <TableFooter>
+                  <TableRow sx={{ '& td': { fontWeight: 800, color: 'text.primary', fontSize: '0.875rem', bgcolor: 'action.hover', whiteSpace: 'nowrap' } }}>
+                    <TableCell colSpan={6}>Total · {totals.events} refund{totals.events === 1 ? '' : 's'} on {totals.invoices} invoice{totals.invoices === 1 ? '' : 's'}</TableCell>
+                    <TableCell align="right">{totals.qty}</TableCell>
+                    <TableCell align="right" sx={{ color: 'error.main !important' }}>{formatMoney(totals.amount)}</TableCell>
+                    <TableCell colSpan={2} />
+                  </TableRow>
+                </TableFooter>
+              )}
+            </Table>
+          </TableContainer>
+        )}
 
-						<TextField
-							label="End Date"
-							type="date"
-							value={endDate}
-							onChange={(e) => setEndDate(e.target.value)}
-							InputLabelProps={{ shrink: true }}
-							size={isSm ? "small" : "medium"}
-							sx={{
-								width: '100%',
-								'& .MuiInputBase-root': {
-									fontSize: { xs: '0.875rem', sm: '1rem' }
-								}
-							}}
-						/>
+        {filteredRefunds.length > 0 && (
+          <TablePagination
+            component="div"
+            count={filteredRefunds.length}
+            page={page}
+            onPageChange={(e, newPage) => { setPage(newPage); setExpandedId(null); }}
+            rowsPerPage={rowsPerPage}
+            onRowsPerPageChange={(e) => { setRowsPerPage(Number(e.target.value)); setPage(0); }}
+            rowsPerPageOptions={[10, 25, 50]}
+            labelRowsPerPage={isPhone ? 'Rows' : 'Rows per page'}
+          />
+        )}
 
-						<Button
-							variant="contained"
-							startIcon={<PrintIcon />}
-							onClick={handlePrintList}
-							sx={{
-								gridColumn: { xs: '1', sm: 'span 2', md: 'auto' },
-								width: { xs: '100%', sm: '200px' },
-								py: { xs: 1, sm: 1.5 },
-								background: darkMode ? 'linear-gradient(45deg, #90caf9, #64b5f6)' : 'linear-gradient(45deg, #1976d2, #42a5f5)',
-								color: '#fff',
-								'&:hover': {
-									background: darkMode ? 'linear-gradient(45deg, #64b5f6, #42a5f5)' : 'linear-gradient(45deg, #1565c0, #2196f3)',
-									transform: 'translateY(-1px)'
-								},
-								transition: 'all 0.3s ease'
-							}}
-						>
-							Print List
-						</Button>
-					</Box>
-
-					<Typography variant="caption" color="textSecondary" sx={{ mb: 2 }}>
-						Results: {filteredRefunds.length} refund(s) found
-					</Typography>
-
-					{/* Table Container with Horizontal Scroll */}
-					<TableContainer
-						component={Paper}
-						sx={{
-							mb: 2,
-							width: '100%',
-							maxWidth: {
-								xs: 'calc(80vw - 10px)',
-								sm: '100%',
-								md: 'calc(103vw - 300px)'
-							},
-							minWidth: 0,
-							overflowX: 'auto',
-							overflowY: 'hidden',
-							WebkitOverflowScrolling: 'touch',
-							position: 'relative',
-							borderRadius: 2,
-							boxSizing: 'border-box',
-							backgroundColor: darkMode ? '#2a2a2a' : '#fff',
-							border: `1px solid ${darkMode ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.05)'}`,
-							'&::-webkit-scrollbar': {
-								height: { xs: '4px', sm: '6px' },
-							},
-							'&::-webkit-scrollbar-track': {
-								backgroundColor: darkMode ? '#1e1e1e' : '#f1f1f1',
-								borderRadius: '3px',
-							},
-							'&::-webkit-scrollbar-thumb': {
-								backgroundColor: darkMode ? '#666' : '#888',
-								borderRadius: '3px',
-							},
-						}}
-					>
-						<Table
-							stickyHeader
-							sx={{
-								minWidth: { xs: 800, sm: '100%', md: '100%' },
-								width: '100%',
-								tableLayout: { xs: 'auto', sm: 'auto', md: 'auto' },
-								whiteSpace: { xs: 'nowrap', sm: 'nowrap', md: 'nowrap' },
-								minHeight: 1,
-							}}
-						>
-							<TableHead>
-								<TableRow>
-									<TableCell sx={{
-										fontWeight: 'bold',
-										fontSize: { xs: '0.75rem', sm: '0.875rem' },
-										padding: { xs: '8px 6px', sm: '12px 16px' },
-										position: 'sticky',
-										left: 0,
-										backgroundColor: darkMode ? '#1e1e1e' : '#fff',
-										zIndex: 3,
-										boxShadow: '2px 0 5px -2px rgba(0,0,0,0.1)',
-										minWidth: { xs: 80, sm: 100 }
-									}}>Invoice</TableCell>
-									<TableCell sx={{ fontWeight: 'bold', fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>Date</TableCell>
-									<TableCell sx={{ fontWeight: 'bold', fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>Seller Name</TableCell>
-									<TableCell sx={{ fontWeight: 'bold', fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>Cashier</TableCell>
-									<TableCell sx={{ fontWeight: 'bold', fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>Customer Name</TableCell>
-									<TableCell sx={{ fontWeight: 'bold', fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>Refunded Items</TableCell>
-									<TableCell sx={{ fontWeight: 'bold', fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>Total Refund</TableCell>
-									<TableCell sx={{ fontWeight: 'bold', fontSize: { xs: '0.75rem', sm: '0.875rem' }, padding: { xs: '8px 6px', sm: '12px 16px' } }}>Actions</TableCell>
-								</TableRow>
-							</TableHead>
-							<TableBody>
-								{filteredRefunds.slice(page * 10, page * 10 + 10).map(s => {
-									const isBlink = highlightId && s._id === highlightId && Date.now() < highlightUntil;
-									const rowSx = isBlink ? {
-										animation: 'blinkBg 1s linear infinite',
-										'@keyframes blinkBg': darkMode ? {
-											'0%': { backgroundColor: '#3e1a1a' },
-											'50%': { backgroundColor: '#c62828' },
-											'100%': { backgroundColor: '#3e1a1a' }
-										} : {
-											'0%': { backgroundColor: '#ffebee' },
-											'50%': { backgroundColor: '#ffcdd2' },
-											'100%': { backgroundColor: '#ffebee' }
-										}
-									} : {};
-									return (
-										<TableRow key={s._id} id={`refund-${s._id}`} sx={rowSx}>
-											<TableCell sx={{
-												...cellSx,
-												position: 'sticky',
-												left: 0,
-												backgroundColor: darkMode ? '#1e1e1e' : '#fff',
-												zIndex: 1,
-												boxShadow: '2px 0 5px -2px rgba(0,0,0,0.1)',
-												minWidth: { xs: 80, sm: 100 }
-											}}>{s.invoiceNumber || s._id?.slice(-6)}</TableCell>
-											<TableCell sx={cellSx}>{new Date(s.createdAt).toLocaleString()}</TableCell>
-											<TableCell sx={cellSx}>{sellersById[s.sellerId]?.username || s.sellerName || '-'}</TableCell>
-											<TableCell sx={cellSx}>{s.cashierName || '-'}</TableCell>
-											<TableCell sx={cellSx}>{s.customerName || '-'}</TableCell>
-											<TableCell sx={cellSx}>{(s.refunds || []).map(r => r.items.map(i => `${i.productName} x${i.quantity}`).join(', ')).join(' | ')}</TableCell>
-											<TableCell sx={{ ...cellSx, fontWeight: 'bold', color: '#d32f2f' }}>{currencyPrefix()}{calculateTotalRefund(s).toFixed(2)}</TableCell>
-											<TableCell>
-												<Box sx={{ display: 'flex', gap: 1 }}>
-													<Button
-														size="small"
-														variant="outlined"
-														onClick={() => handleViewRefund(s)}
-													>
-														View
-													</Button>
-													<IconButton
-														size="small"
-														color="primary"
-														onClick={() => handlePrintRefund(s)}
-														title="Print Refund Invoice"
-													>
-														<PrintIcon fontSize="small" />
-													</IconButton>
-												</Box>
-											</TableCell>
-										</TableRow>
-									);
-								})}
-								{filteredRefunds.length === 0 && (
-									<TableRow>
-										<TableCell colSpan={8} align="center" sx={{ py: 3 }}>
-											<Typography color="textSecondary">No refund invoices found.</Typography>
-										</TableCell>
-									</TableRow>
-								)}
-							</TableBody>
-						</Table>
-					</TableContainer>
-
-					<TablePagination
-						component="div"
-						count={filteredRefunds.length}
-						page={page}
-						onPageChange={(e, newPage) => setPage(newPage)}
-						rowsPerPage={10}
-						rowsPerPageOptions={[10]}
-						sx={{
-							color: darkMode ? '#fff' : 'inherit',
-							'& .MuiTablePagination-toolbar': { color: darkMode ? '#fff' : 'inherit' },
-							'& .MuiTablePagination-selectLabel, & .MuiTablePagination-displayedRows': { color: darkMode ? 'rgba(255,255,255,0.7)' : 'inherit' }
-						}}
-					/>
-
-				</Paper>
-
-				{/* View Refund Dialog */}
-				<Dialog
-					open={viewDialogOpen}
-					onClose={() => setViewDialogOpen(false)}
-					maxWidth="sm"
-					fullWidth
-					PaperProps={{
-						sx: {
-							background: darkMode ? '#1e1e1e' : '#fff',
-							border: `1px solid ${darkMode ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.05)'}`
-						}
-					}}
-				>
-					<DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: darkMode ? '#fff' : 'inherit' }}>
-						<Box>
-							<Chip label="REFUND INVOICE" color="error" sx={{ mr: 1 }} />
-							<Typography variant="h6" component="span" sx={{ color: darkMode ? '#fff' : 'inherit' }}>Invoice #{selectedRefund?.invoiceNumber || selectedRefund?._id?.slice(-6)}</Typography>
-						</Box>
-						<IconButton onClick={() => setViewDialogOpen(false)} size="small" sx={{ color: darkMode ? '#fff' : 'inherit' }}>
-							<CloseIcon />
-						</IconButton>
-					</DialogTitle>
-					<DialogContent dividers sx={{ bgcolor: darkMode ? '#1e1e1e' : '#fff', color: darkMode ? '#fff' : 'inherit' }}>
-						{selectedRefund && (
-							<Box>
-								<Box sx={{ mb: 2 }}>
-									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Seller Name:</strong> {sellersById[selectedRefund.sellerId]?.username || selectedRefund.sellerName || selectedRefund.cashierName || '-'}</Typography>
-									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Cashier:</strong> {selectedRefund.cashierName || '-'}</Typography>
-									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Customer Name:</strong> {selectedRefund.customerName || '-'}</Typography>
-									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Date:</strong> {new Date(selectedRefund.createdAt).toLocaleString()}</Typography>
-									<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}><strong>Original Total:</strong> {currencyPrefix()}{calculateOriginalTotal(selectedRefund).toFixed(2)}</Typography>
-								</Box>
-
-								<Typography variant="h6" sx={{ mt: 3, mb: 2, color: darkMode ? '#fff' : 'inherit' }}>Refunded Items:</Typography>
-								<Box sx={{ maxHeight: '300px', overflow: 'auto' }}>
-									{(selectedRefund.refunds || []).map((refund, idx) => (
-										<Box key={idx} sx={{ mb: 2, p: 2, bgcolor: darkMode ? '#2a2a2a' : '#f5f5f5', borderRadius: 1 }}>
-											{refund.items.map((item, itemIdx) => {
-												const price = Number(item.perPiecePrice || item.price || 0);
-												const qty = Number(item.quantity || 0);
-												return (
-													<Box key={itemIdx} sx={{ mb: 1 }}>
-														<Typography sx={{ color: darkMode ? '#fff' : 'inherit' }}>
-															<strong>{item.productName}</strong> × {qty}
-														</Typography>
-														<Typography variant="body2" sx={{ color: darkMode ? '#aaa' : 'textSecondary' }}>
-															Price: {currencyPrefix()}{price.toFixed(2)} | Total: {currencyPrefix()}{toNumber(refundLineAmounts(refund, selectedRefund)[itemIdx]).toFixed(2)}
-														</Typography>
-													</Box>
-												);
-											})}
-											{refund.totalRefundAmount !== undefined && (
-												<Typography variant="body2" sx={{ mt: 1, color: darkMode ? '#fff' : 'inherit' }}><strong>Refund Total:</strong> {currencyPrefix()}{Number(refund.totalRefundAmount).toFixed(2)}</Typography>
-											)}
-											{refund.reason && (
-												<Typography variant="body2" sx={{ mt: 1, pt: 1, borderTop: `1px solid ${darkMode ? '#333' : '#ddd'}`, color: darkMode ? '#fff' : 'inherit' }}>
-													<strong>Reason:</strong> {refund.reason}
-												</Typography>
-											)}
-										</Box>
-									))}
-								</Box>
-
-								<Box sx={{ mt: 3, p: 2, bgcolor: darkMode ? 'rgba(211, 47, 47, 0.1)' : '#fff3e0', borderRadius: 1 }}>
-									<Typography variant="h6" sx={{ color: darkMode ? '#fff' : 'inherit' }}>
-										Total Refund: <span style={{ color: darkMode ? '#ef5350' : '#d32f2f' }}>{currencyPrefix()}{calculateTotalRefund(selectedRefund).toFixed(2)}</span>
-									</Typography>
-									<Typography variant="body2" sx={{ mt: 1, color: darkMode ? '#fff' : 'inherit' }}>
-										Final Total: {currencyPrefix()}{(calculateOriginalTotal(selectedRefund) - calculateTotalRefund(selectedRefund)).toFixed(2)}
-									</Typography>
-								</Box>
-							</Box>
-						)}
-					</DialogContent>
-					<DialogActions sx={{ bgcolor: darkMode ? '#1e1e1e' : '#fff' }}>
-						<Button onClick={() => setViewDialogOpen(false)} sx={{ color: darkMode ? '#fff' : 'inherit' }}>Close</Button>
-						<Button
-							variant="contained"
-							color="primary"
-							startIcon={<PrintIcon />}
-							onClick={() => {
-								handlePrintRefund(selectedRefund);
-								setViewDialogOpen(false);
-							}}
-						>
-							Print Invoice
-						</Button>
-					</DialogActions>
-				</Dialog>
-			</Box>
-		</Fade>
-	);
+        {/* View refund */}
+        <Dialog open={viewDialogOpen} onClose={() => setViewDialogOpen(false)} maxWidth="sm" fullWidth fullScreen={isPhone}
+          PaperProps={{ sx: { borderRadius: isPhone ? 0 : 3 } }}>
+          <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+            <AssignmentReturnOutlinedIcon color="error" />
+            <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+              <Typography sx={{ fontWeight: 800, lineHeight: 1.2 }}>Refund · invoice #{invoiceNo(selectedRefund)}</Typography>
+              <Typography variant="body2" sx={{ color: 'text.secondary' }} noWrap>
+                {selectedRefund?.customerName || 'Walk-in'} · {selectedRefund ? sellerName(selectedRefund) : ''}
+              </Typography>
+            </Box>
+            <IconButton onClick={() => setViewDialogOpen(false)} size="small" aria-label="Close"><CloseIcon /></IconButton>
+          </DialogTitle>
+          <DialogContent dividers>
+            {selectedRefund && (
+              <>
+                <DetailLine label="Sold on">{new Date(selectedRefund.createdAt).toLocaleString()}</DetailLine>
+                {selectedRefund.cashierName && <DetailLine label="Cashier">{selectedRefund.cashierName}</DetailLine>}
+                <Stack spacing={1.25} sx={{ my: 2 }}>
+                  {(selectedRefund.refunds || []).map((refund, idx) => {
+                    const lines = refundLineAmounts(refund, selectedRefund);
+                    return (
+                      <Box key={refund._id || idx} sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 2 }}>
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.75 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700 }}>{refundDateOf(refund, selectedRefund).toLocaleString()}</Typography>
+                          <Chip label={methodOf(refund)} size="small" variant="outlined" color={METHOD_COLOR[methodOf(refund)] || 'default'} />
+                        </Stack>
+                        {(refund.items || []).map((item, itemIdx) => (
+                          <Stack key={itemIdx} direction="row" justifyContent="space-between" spacing={2} sx={{ py: 0.25 }}>
+                            <Typography variant="body2" sx={{ minWidth: 0 }}>
+                              <b>{item.productName}</b> × {toNumber(item.quantity)} <Box component="span" sx={{ color: 'text.secondary' }}>@ {formatMoney(item.perPiecePrice || item.price)}</Box>
+                            </Typography>
+                            <Typography variant="body2" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{formatMoney(lines[itemIdx])}</Typography>
+                          </Stack>
+                        ))}
+                        <Divider sx={{ my: 0.75 }} />
+                        <DetailLine label="Refund total"><Box component="span" sx={{ color: 'error.main' }}>{formatMoney(refundTotalOf(refund, selectedRefund))}</Box></DetailLine>
+                        {refund.reason && <Typography variant="caption" sx={{ color: 'text.secondary' }}>Reason: {refund.reason}</Typography>}
+                      </Box>
+                    );
+                  })}
+                </Stack>
+                <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: (t) => alpha(t.palette.error.main, 0.08) }}>
+                  <DetailLine label="Original total">{formatMoney(selectedOriginal)}</DetailLine>
+                  <DetailLine label="Total refunded"><Box component="span" sx={{ color: 'error.main' }}>− {formatMoney(selectedTotal)}</Box></DetailLine>
+                  <DetailLine label={<b>Final total</b>}><b>{formatMoney(roundMoney(selectedOriginal - selectedTotal))}</b></DetailLine>
+                </Box>
+              </>
+            )}
+          </DialogContent>
+          <DialogActions sx={{ px: 3, py: 1.5 }}>
+            <Button onClick={() => setViewDialogOpen(false)} color="inherit">Close</Button>
+            <Button variant="contained" startIcon={<PrintIcon />} onClick={() => { handlePrintRefund(selectedRefund); setViewDialogOpen(false); }}>
+              Print refund invoice
+            </Button>
+          </DialogActions>
+        </Dialog>
+      </Box>
+    </Fade>
+  );
 };
 
 export default AdminRefunds;
