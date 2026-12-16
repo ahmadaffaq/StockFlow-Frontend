@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Box,
   Button,
@@ -16,14 +16,17 @@ import {
   CircularProgress,
   Autocomplete,
   useTheme,
-  useMediaQuery,
   Alert,
   Stack,
-  Avatar,
-  Card,
-  CardContent,
-  IconButton
+  IconButton,
+  Collapse,
+  Chip
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
+import { Link as RouterLink } from 'react-router-dom';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
+import AddPhotoAlternateOutlinedIcon from '@mui/icons-material/AddPhotoAlternateOutlined';
 import CategoryIcon from '@mui/icons-material/Category';
 import BrandingWatermarkIcon from '@mui/icons-material/BrandingWatermark';
 import ColorLensIcon from '@mui/icons-material/ColorLens';
@@ -39,7 +42,27 @@ import * as XLSX from 'xlsx';
 import API from '../api/api';
 
 const NEW_VENDOR = '__add_new_vendor__';
-import { currencyPrefix } from '../utils/businessProfile';
+import { currencyPrefix, formatMoney } from '../utils/businessProfile';
+import { roundMoney, toNumber } from '../utils/money';
+
+// Hide the up/down arrows on number inputs.
+const NUMBER_SX = { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } };
+
+// A numbered card for one part of the form.
+function Section({ number, title, subtitle, children }) {
+  return (
+    <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: 3 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2.5 }}>
+        <Box sx={{ width: 32, height: 32, borderRadius: '50%', display: 'grid', placeItems: 'center', bgcolor: 'primary.main', color: '#fff', fontWeight: 800, fontSize: '0.9rem', flexShrink: 0 }}>{number}</Box>
+        <Box>
+          <Typography sx={{ fontWeight: 800, fontSize: '1.05rem', lineHeight: 1.3 }}>{title}</Typography>
+          {subtitle && <Typography variant="body2" color="text.secondary">{subtitle}</Typography>}
+        </Box>
+      </Box>
+      {children}
+    </Paper>
+  );
+}
 import { useDarkMode } from '../context/DarkModeContext';
 
 const defaultCategories = [
@@ -527,551 +550,278 @@ const AddProduct = ({ onCategoryAdded }) => {
   };
 
   const theme = useTheme();
-  const isSm = useMediaQuery(theme.breakpoints.down('sm'));
-  const isMobile = isSm;
   const { darkMode } = useDarkMode();
+  const [bulkOpen, setBulkOpen] = useState(false);
+
+  // Local preview of the chosen image (before and after it is uploaded).
+  const [imagePreview, setImagePreview] = useState('');
+  useEffect(() => {
+    if (!imageFile) { setImagePreview(form.image || ''); return undefined; }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [imageFile, form.image]);
+
+  // Live figures for the pricing and summary cards.
+  const preview = useMemo(() => {
+    const cost = toNumber(form.costPerPiece);
+    const price = toNumber(form.sellingPerPiece);
+    const cartons = Math.max(0, Math.floor(toNumber(form.cartonQuantity)));
+    const perCarton = Math.max(0, Math.floor(toNumber(form.piecesPerCarton)));
+    const loose = Math.max(0, Math.floor(toNumber(form.losePieces)));
+    const pieces = cartons * perCarton + loose;
+    const profit = roundMoney(price - cost);
+    return {
+      cost, price, cartons, perCarton, loose, pieces, profit,
+      margin: price > 0 ? Math.round((profit / price) * 1000) / 10 : 0,
+      markup: cost > 0 ? Math.round((profit / cost) * 1000) / 10 : 0,
+      stockAtCost: roundMoney(pieces * cost),
+      stockAtPrice: roundMoney(pieces * price),
+    };
+  }, [form.costPerPiece, form.sellingPerPiece, form.cartonQuantity, form.piecesPerCarton, form.losePieces]);
 
   return (
-    <Fade in timeout={500}>
-      <Box sx={{ minHeight: '100vh' }}>
-        <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'flex-start', minHeight: '100vh' }}>
-          <Paper
-            elevation={24}
-            sx={{
-              p: { xs: 3, sm: 4, md: 5 },
-              borderRadius: { xs: 3, md: 4 },
-              width: { xs: '100%', sm: '90%', md: '100%' },
-              maxWidth: '1800px',
-              background: darkMode ? 'rgba(30, 30, 30, 0.95)' : 'rgba(255, 255, 255, 0.98)',
-              backdropFilter: 'blur(10px)',
-              border: darkMode ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(255, 255, 255, 0.2)',
-              boxShadow: darkMode ? '0 20px 40px rgba(0, 0, 0, 0.5)' : '0 20px 40px rgba(0, 0, 0, 0.1)',
-              mt: { xs: 2, sm: 4, md: 2 }
-            }}
-          >
-            <Box sx={{ display: 'flex', alignItems: 'center', mb: { xs: 3, md: 4 }, textAlign: { xs: 'center', md: 'left' }, flexDirection: { xs: 'column', md: 'row' } }}>
-              <Avatar sx={{ bgcolor: 'primary.main', width: { xs: 56, md: 64 }, height: { xs: 56, md: 64 }, mr: { xs: 0, md: 3 }, mb: { xs: 2, md: 0 } }}>
-                <InventoryIcon sx={{ fontSize: { xs: 32, md: 36 } }} />
-              </Avatar>
-              <Box>
-                <Typography
-                  variant={isMobile ? 'h5' : 'h4'}
-                  fontWeight={700}
-                  color={darkMode ? 'primary.light' : 'primary.main'}
-                  gutterBottom
-                  sx={{
-                    background: darkMode ? 'linear-gradient(45deg, #90caf9, #64b5f6)' : 'linear-gradient(45deg, #1976d2, #42a5f5)',
-                    WebkitBackgroundClip: 'text',
-                    WebkitTextFillColor: 'transparent',
-                    backgroundClip: 'text'
-                  }}
-                >
-                  Add New Product
-                </Typography>
-                <Typography
-                  variant="body2"
-                  sx={{
-                    fontSize: { xs: '0.875rem', md: '1rem' },
-                    color: darkMode ? 'rgba(255, 255, 255, 0.75)' : 'text.secondary'
-                  }}
-                >
-                  Enter product details to manage your inventory and pricing efficiently.
-                </Typography>
-              </Box>
-            </Box>
-
-            {success && (
-              <Alert severity="success" sx={{ mb: 2 }}>
-                {success}
-              </Alert>
-            )}
-            {error && (
-              <Alert severity="error" sx={{ mb: 2 }}>
-                {error}
-              </Alert>
-            )}
-
-            <Card sx={{ mb: 3, borderRadius: 2, background: darkMode ? 'rgba(40, 40, 40, 0.8)' : 'background.paper' }}>
-              <CardContent>
-                <Typography variant="h6" fontWeight={600} gutterBottom>
-                  Bulk Add Products from Excel
-                </Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                  Download the template and fill one product per row. Vendors missing from your list are added automatically and flagged as New Vendor; use the vendor detail columns to fill their profile. For product images, add a public image URL or provide the image filename and select the matching image files below.
-                </Typography>
-                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} flexWrap="wrap">
-                  <Button variant="outlined" startIcon={<FileDownloadIcon />} onClick={downloadProductTemplate}>
-                    Download Excel Template
-                  </Button>
-                  <Button variant="outlined" component="label" startIcon={<UploadFileIcon />}>
-                    {excelFile ? 'Change Excel File' : 'Choose Excel File'}
-                    <input
-                      type="file"
-                      accept=".xlsx,.xls"
-                      hidden
-                      onChange={(event) => {
-                        setExcelFile(event.target.files?.[0] || null);
-                        setBulkSummary('');
-                        setBulkErrors([]);
-                      }}
-                    />
-                  </Button>
-                  <Button variant="outlined" component="label" startIcon={<AttachFileIcon />}>
-                    Select Product Images
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      hidden
-                      onChange={(event) => setBulkImageFiles(Array.from(event.target.files || []))}
-                    />
-                  </Button>
-                  <Button
-                    variant="contained"
-                    startIcon={bulkUploading ? <CircularProgress size={18} color="inherit" /> : <UploadFileIcon />}
-                    onClick={handleBulkProductImport}
-                    disabled={!excelFile || bulkUploading}
-                  >
-                    {bulkUploading ? 'Adding Products…' : 'Upload & Add All'}
-                  </Button>
-                </Stack>
-                {excelFile && (
-                  <Typography variant="caption" display="block" sx={{ mt: 1 }}>
-                    Excel file: {excelFile.name}
-                  </Typography>
-                )}
-                {bulkImageFiles.length > 0 && (
-                  <Typography variant="caption" display="block">
-                    {bulkImageFiles.length} product image file{bulkImageFiles.length === 1 ? '' : 's'} selected.
-                  </Typography>
-                )}
-                {bulkSummary && <Alert severity={bulkErrors.length ? 'warning' : 'success'} sx={{ mt: 2 }}>{bulkSummary}</Alert>}
-                {bulkErrors.length > 0 && (
-                  <Alert severity="error" sx={{ mt: 1 }}>
-                    <ul style={{ margin: 0, paddingLeft: 20 }}>
-                      {bulkErrors.map((message, index) => <li key={`${index}-${message}`}>{message}</li>)}
-                    </ul>
-                  </Alert>
-                )}
-              </CardContent>
-            </Card>
-
-            <form onSubmit={handleSubmit}>
-              <Grid container spacing={{ xs: 2, sm: 3 }}>
-                <Grid item xs={12}>
-                  <Card
-                    sx={{
-                      mb: 2,
-                      borderRadius: 2,
-                      boxShadow: darkMode ? '0 2px 8px rgba(0,0,0,0.3)' : '0 2px 8px rgba(0,0,0,0.05)',
-                      background: darkMode ? 'rgba(40, 40, 40, 0.8)' : 'background.paper'
-                    }}
-                  >
-                    <CardContent sx={{ p: { xs: 2, md: 3 } }}>
-                      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-                        <InventoryIcon color={darkMode ? 'secondary' : 'primary'} sx={{ mr: 1 }} />
-                        <Typography variant="h6" fontWeight={600} color="text.primary">
-                          Product Details
-                        </Typography>
-                      </Box>
-                      <Alert severity="info" sx={{ mb: 2 }}>
-                        Opening stock is valued at cost (quantity × cost per piece) and posted once to Inventory and Opening Balance Equity. Products with zero quantity or zero cost do not create an opening-stock entry.
-                      </Alert>
-                      <Grid container spacing={2}>
-                        <Grid item xs={12} md={6}>
-                          <TextField
-                            label="Product Name"
-                            name="name"
-                            fullWidth
-                            value={form.name}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            InputProps={{
-                              startAdornment: (
-                                <InputAdornment position="start">
-                                  <InventoryIcon />
-                                </InputAdornment>
-                              )
-                            }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={6}>
-                          <TextField
-                            select
-                            label="Category"
-                            name="category"
-                            fullWidth
-                            value={form.category}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            InputProps={{
-                              startAdornment: (
-                                <InputAdornment position="start">
-                                  <CategoryIcon />
-                                </InputAdornment>
-                              )
-                            }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          >
-                            {categories.map((cat) => (
-                              <MenuItem key={cat} value={cat} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span>{cat}</span>
-                                {!defaultCategories.includes(cat) && (
-                                  <IconButton
-                                    size="small"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      const updatedCategories = categories.filter(c => c !== cat);
-                                      setCategories(updatedCategories);
-                                      localStorage.setItem('productCategories', JSON.stringify(updatedCategories));
-                                    }}
-                                    sx={{ ml: 1, color: 'error.main' }}
-                                  >
-                                    <DeleteIcon fontSize="small" />
-                                  </IconButton>
-                                )}
-                              </MenuItem>
-                            ))}
-                            <MenuItem
-                              value="add-category"
-                              onClick={() => setAddCatOpen(true)}
-                            >
-                              <strong>+ Add Category</strong>
-                            </MenuItem>
-                          </TextField>
-                        </Grid>
-                        <Grid item xs={12} md={6}>
-                          <TextField
-                            label="Sub-Category"
-                            name="subCategory"
-                            fullWidth
-                            value={form.subCategory}
-                            onChange={handleChange}
-                            variant="outlined"
-                            InputProps={{
-                              startAdornment: (
-                                <InputAdornment position="start">
-                                  <AccountTreeIcon />
-                                </InputAdornment>
-                              )
-                            }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={6}>
-                          <Autocomplete
-                            freeSolo
-                            options={brands}
-                            inputValue={form.brand || ''}
-                            onInputChange={(event, newInputValue) => {
-                              setForm({ ...form, brand: newInputValue });
-                            }}
-                            renderInput={(params) => (
-                              <TextField
-                                {...params}
-                                label="Brand / Company"
-                                variant="outlined"
-                                InputProps={{
-                                  ...params.InputProps,
-                                  startAdornment: (
-                                    <InputAdornment position="start">
-                                      <BrandingWatermarkIcon />
-                                    </InputAdornment>
-                                  ),
-                                }}
-                                sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                              />
-                            )}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={6}>
-                          <TextField
-                            select
-                            label="Vendor"
-                            name="vendor"
-                            fullWidth
-                            value={form.vendor}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            InputProps={{
-                              startAdornment: (
-                                <InputAdornment position="start">
-                                  <StorefrontIcon />
-                                </InputAdornment>
-                              )
-                            }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          >
-                            {vendors.map((vendor) => (
-                              <MenuItem key={vendor._id} value={vendor.companyName || vendor.vendorName}>
-                                {vendor.companyName || vendor.vendorName}
-                              </MenuItem>
-                            ))}
-                            <MenuItem value={NEW_VENDOR} sx={{ color: 'primary.main', fontWeight: 600 }}>+ Add new vendor</MenuItem>
-                          </TextField>
-                        </Grid>
-                        <Grid item xs={12} md={6}>
-                          <TextField
-                            label="Color"
-                            name="color"
-                            fullWidth
-                            value={form.color}
-                            onChange={handleChange}
-                            variant="outlined"
-                            InputProps={{
-                              startAdornment: (
-                                <InputAdornment position="start">
-                                  <ColorLensIcon />
-                                </InputAdornment>
-                              )
-                            }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                      </Grid>
-                    </CardContent>
-                  </Card>
-                </Grid>
-
-                <Grid item xs={12}>
-                  <Card
-                    sx={{
-                      mb: 2,
-                      borderRadius: 2,
-                      boxShadow: darkMode ? '0 2px 8px rgba(0,0,0,0.3)' : '0 2px 8px rgba(0,0,0,0.05)',
-                      background: darkMode ? 'rgba(40, 40, 40, 0.8)' : 'background.paper'
-                    }}
-                  >
-                    <CardContent sx={{ p: { xs: 2, md: 3 } }}>
-                      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-                        <AttachFileIcon color={darkMode ? 'secondary' : 'primary'} sx={{ mr: 1 }} />
-                        <Typography variant="h6" fontWeight={600} color="text.primary">
-                          Pricing & Stock
-                        </Typography>
-                      </Box>
-                      <Grid container spacing={2}>
-                        <Grid item xs={12} md={4}>
-                          <TextField
-                            label="Cost Per Piece"
-                            name="costPerPiece"
-                            type="number"
-                            fullWidth
-                            value={form.costPerPiece}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            InputProps={{
-                              startAdornment: (
-                                <InputAdornment position="start">{currencyPrefix().trim()}
-                                </InputAdornment>
-                              )
-                            }}
-                            inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={4}>
-                          <TextField
-                            label="Selling Per Piece"
-                            name="sellingPerPiece"
-                            type="number"
-                            fullWidth
-                            value={form.sellingPerPiece}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            InputProps={{
-                              startAdornment: (
-                                <InputAdornment position="start">{currencyPrefix().trim()}
-                                </InputAdornment>
-                              )
-                            }}
-                            inputProps={{ min: 0, step: 'any', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={4}>
-                          <TextField
-                            label="Carton Quantity"
-                            name="cartonQuantity"
-                            type="number"
-                            fullWidth
-                            value={form.cartonQuantity}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={4}>
-                          <TextField
-                            label="Pieces Per Carton"
-                            name="piecesPerCarton"
-                            type="number"
-                            fullWidth
-                            value={form.piecesPerCarton}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={4}>
-                          <TextField
-                            label="Loose Pieces"
-                            name="losePieces"
-                            type="number"
-                            fullWidth
-                            value={form.losePieces}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={4}>
-                          <TextField
-                            label="Warranty (months)"
-                            name="warrantyMonths"
-                            type="number"
-                            fullWidth
-                            value={form.warrantyMonths}
-                            onChange={handleChange}
-                            helperText="Default is 12 months (1 year)"
-                            inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                            variant="outlined"
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={6}>
-                          <TextField
-                            label="SKU / Barcode"
-                            name="SKU"
-                            fullWidth
-                            value={form.SKU}
-                            onChange={handleChange}
-                            required
-                            variant="outlined"
-                            InputProps={{
-                              startAdornment: (
-                                <InputAdornment position="start">
-                                  <QrCodeIcon />
-                                </InputAdornment>
-                              )
-                            }}
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                        <Grid item xs={12} md={6}>
-                          <TextField
-                            label="Warehouse Address"
-                            name="warehouseAddress"
-                            fullWidth
-                            value={form.warehouseAddress}
-                            onChange={handleChange}
-                            variant="outlined"
-                            placeholder="Enter warehouse address"
-                            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                          />
-                        </Grid>
-                      </Grid>
-                    </CardContent>
-                  </Card>
-                </Grid>
-
-                <Grid item xs={12}>
-                  <Card
-                    sx={{
-                      mb: 2,
-                      borderRadius: 2,
-                      boxShadow: darkMode ? '0 2px 8px rgba(0,0,0,0.3)' : '0 2px 8px rgba(0,0,0,0.05)',
-                      background: darkMode ? 'rgba(40, 40, 40, 0.8)' : 'background.paper'
-                    }}
-                  >
-                    <CardContent sx={{ p: { xs: 2, md: 3 } }}>
-                      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-                        <AttachFileIcon color={darkMode ? 'secondary' : 'primary'} sx={{ mr: 1 }} />
-                        <Typography variant="h6" fontWeight={600} color="text.primary">
-                          Product Image
-                        </Typography>
-                      </Box>
-                      <Stack spacing={1} sx={{ width: '100%' }}>
-                        <Button
-                          variant="outlined"
-                          component="label"
-                          fullWidth
-                          startIcon={<AttachFileIcon />}
-                          sx={{ borderRadius: 2, py: 1.5 }}
-                        >
-                          Select Image
-                          <input
-                            type="file"
-                            accept="image/*"
-                            hidden
-                            onChange={handleImageChange}
-                          />
-                        </Button>
-                        {imageFile && (
-                          <Button
-                            variant="contained"
-                            color="primary"
-                            onClick={handleImageUpload}
-                            disabled={uploading}
-                            fullWidth
-                            sx={{ borderRadius: 2, py: 1.5 }}
-                          >
-                            {uploading ? (
-                              <CircularProgress size={20} color="inherit" />
-                            ) : (
-                              'Upload'
-                            )}
-                          </Button>
-                        )}
-                        {form.image && (
-                          <Typography variant="body2" color="success.main" align="center">
-                            Image uploaded!
-                          </Typography>
-                        )}
-                      </Stack>
-                    </CardContent>
-                  </Card>
-                </Grid>
-
-                <Grid item xs={12}>
-                  <Button
-                    type="submit"
-                    variant="contained"
-                    fullWidth
-                    size={isMobile ? 'medium' : 'large'}
-                    sx={{
-                      py: { xs: 1.5, md: 2 },
-                      borderRadius: 2,
-                      fontSize: { xs: '1rem', md: '1.1rem' },
-                      fontWeight: 600,
-                      background: darkMode ? 'linear-gradient(45deg, #90caf9, #64b5f6)' : '#1976D2',
-                      boxShadow: darkMode ? '0 4px 15px rgba(144, 202, 249, 0.3)' : '0 4px 15px rgba(102, 126, 234, 0.4)',
-                      '&:hover': {
-                        background: darkMode ? 'linear-gradient(45deg, #64b5f6, #42a5f5)' : '#1976D2',
-                        boxShadow: darkMode ? '0 6px 20px rgba(144, 202, 249, 0.4)' : '0 6px 20px rgba(102, 126, 234, 0.5)',
-                        transform: 'translateY(-2px)'
-                      },
-                      transition: 'all 0.3s ease'
-                    }}
-                  >
-                    Add Product
-                  </Button>
-                </Grid>
-              </Grid>
-            </form>
-          </Paper>
+    <Fade in timeout={400}>
+      <Box sx={{ width: '100%', pb: 4 }}>
+        {/* Header */}
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, gap: 2, flexWrap: 'wrap', mb: 3 }}>
+          <Box>
+            <Button component={RouterLink} to="/admin/products" startIcon={<ArrowBackIcon />} size="small" sx={{ ml: -0.5, mb: 0.5 }}>Products</Button>
+            <Typography variant="h5" sx={{ fontWeight: 800 }}>Add product</Typography>
+            <Typography variant="body2" color="text.secondary">Add one product below, or import many at once from Excel.</Typography>
+          </Box>
+          <Button variant={bulkOpen ? 'contained' : 'outlined'} startIcon={<UploadFileIcon />} onClick={() => setBulkOpen((open) => !open)} sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}>
+            {bulkOpen ? 'Hide Excel import' : 'Import from Excel'}
+          </Button>
         </Box>
+
+        {success && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess('')}>{success}</Alert>}
+        {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+
+        {/* Bulk import */}
+        <Collapse in={bulkOpen} unmountOnExit>
+          <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, mb: 3, borderRadius: 3, borderStyle: 'dashed', borderColor: alpha(theme.palette.primary.main, 0.5), bgcolor: alpha(theme.palette.primary.main, darkMode ? 0.06 : 0.03) }}>
+            <Typography sx={{ fontWeight: 800, mb: 0.5 }}>Import products from Excel</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+              1. Download the template and fill in one product per row. &nbsp;2. Choose the file (and any product images named in it). &nbsp;3. Upload. Vendors not in your list are added automatically and marked “Needs details”.
+            </Typography>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} flexWrap="wrap" useFlexGap>
+              <Button variant="outlined" startIcon={<FileDownloadIcon />} onClick={downloadProductTemplate} sx={{ textTransform: 'none' }}>Download template</Button>
+              <Button variant="outlined" component="label" startIcon={<UploadFileIcon />} sx={{ textTransform: 'none' }}>
+                {excelFile ? 'Change Excel file' : 'Choose Excel file'}
+                <input type="file" accept=".xlsx,.xls" hidden onChange={(event) => { setExcelFile(event.target.files?.[0] || null); setBulkSummary(''); setBulkErrors([]); }} />
+              </Button>
+              <Button variant="outlined" component="label" startIcon={<AttachFileIcon />} sx={{ textTransform: 'none' }}>
+                Product images (optional)
+                <input type="file" accept="image/*" multiple hidden onChange={(event) => setBulkImageFiles(Array.from(event.target.files || []))} />
+              </Button>
+              <Button variant="contained" startIcon={bulkUploading ? <CircularProgress size={18} color="inherit" /> : <UploadFileIcon />} onClick={handleBulkProductImport} disabled={!excelFile || bulkUploading} sx={{ textTransform: 'none', fontWeight: 700 }}>
+                {bulkUploading ? 'Adding products…' : 'Upload & add all'}
+              </Button>
+            </Stack>
+            {(excelFile || bulkImageFiles.length > 0) && (
+              <Stack direction="row" spacing={1} sx={{ mt: 1.5 }} flexWrap="wrap" useFlexGap>
+                {excelFile && <Chip size="small" icon={<UploadFileIcon />} label={excelFile.name} onDelete={() => setExcelFile(null)} />}
+                {bulkImageFiles.length > 0 && <Chip size="small" icon={<AttachFileIcon />} label={`${bulkImageFiles.length} image${bulkImageFiles.length === 1 ? '' : 's'}`} onDelete={() => setBulkImageFiles([])} />}
+              </Stack>
+            )}
+            {bulkSummary && <Alert severity={bulkErrors.length ? 'warning' : 'success'} sx={{ mt: 2 }}>{bulkSummary}</Alert>}
+            {bulkErrors.length > 0 && (
+              <Alert severity="error" sx={{ mt: 1 }}>
+                <ul style={{ margin: 0, paddingLeft: 20 }}>{bulkErrors.map((message, index) => <li key={`${index}-${message}`}>{message}</li>)}</ul>
+              </Alert>
+            )}
+          </Paper>
+        </Collapse>
+
+        <form onSubmit={handleSubmit}>
+          <Grid container spacing={3} alignItems="flex-start">
+            {/* Left: the form */}
+            <Grid item xs={12} lg={8}>
+              <Stack spacing={3}>
+                <Section number={1} title="Product details" subtitle="What it is and who you buy it from.">
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} md={6}>
+                      <TextField label="Product name" name="name" fullWidth value={form.name} onChange={handleChange} required autoFocus
+                        InputProps={{ startAdornment: <InputAdornment position="start"><InventoryIcon color="action" /></InputAdornment> }} />
+                    </Grid>
+                    <Grid item xs={12} md={6}>
+                      <TextField select label="Category" name="category" fullWidth value={form.category} onChange={handleChange} required
+                        InputProps={{ startAdornment: <InputAdornment position="start"><CategoryIcon color="action" /></InputAdornment> }}>
+                        {categories.map((cat) => (
+                          <MenuItem key={cat} value={cat} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span>{cat}</span>
+                            {!defaultCategories.includes(cat) && (
+                              <IconButton size="small" aria-label={`Remove category ${cat}`} onClick={(event) => {
+                                event.stopPropagation();
+                                const updatedCategories = categories.filter((item) => item !== cat);
+                                setCategories(updatedCategories);
+                                localStorage.setItem('productCategories', JSON.stringify(updatedCategories));
+                              }} sx={{ ml: 1, color: 'error.main' }}>
+                                <DeleteIcon fontSize="small" />
+                              </IconButton>
+                            )}
+                          </MenuItem>
+                        ))}
+                        <MenuItem value="add-category" onClick={() => setAddCatOpen(true)} sx={{ color: 'primary.main', fontWeight: 600 }}>+ Add category</MenuItem>
+                      </TextField>
+                    </Grid>
+                    <Grid item xs={12} md={6}>
+                      <TextField select label="Vendor" name="vendor" fullWidth value={form.vendor} onChange={handleChange} required
+                        helperText={vendors.length ? undefined : 'No vendors yet — choose “+ Add new vendor”.'}
+                        InputProps={{ startAdornment: <InputAdornment position="start"><StorefrontIcon color="action" /></InputAdornment> }}>
+                        {vendors.map((vendor) => (
+                          <MenuItem key={vendor._id} value={vendor.companyName || vendor.vendorName}>{vendor.companyName || vendor.vendorName}</MenuItem>
+                        ))}
+                        <MenuItem value={NEW_VENDOR} sx={{ color: 'primary.main', fontWeight: 600 }}>+ Add new vendor</MenuItem>
+                      </TextField>
+                    </Grid>
+                    <Grid item xs={12} md={6}>
+                      <Autocomplete freeSolo options={brands} inputValue={form.brand || ''} onInputChange={(event, value) => setForm({ ...form, brand: value })}
+                        renderInput={(params) => (
+                          <TextField {...params} label="Brand / company"
+                            InputProps={{ ...params.InputProps, startAdornment: <InputAdornment position="start"><BrandingWatermarkIcon color="action" /></InputAdornment> }} />
+                        )} />
+                    </Grid>
+                    <Grid item xs={12} md={6}>
+                      <TextField label="Sub-category" name="subCategory" fullWidth value={form.subCategory} onChange={handleChange}
+                        InputProps={{ startAdornment: <InputAdornment position="start"><AccountTreeIcon color="action" /></InputAdornment> }} />
+                    </Grid>
+                    <Grid item xs={12} md={6}>
+                      <TextField label="Color" name="color" fullWidth value={form.color} onChange={handleChange}
+                        InputProps={{ startAdornment: <InputAdornment position="start"><ColorLensIcon color="action" /></InputAdornment> }} />
+                    </Grid>
+                  </Grid>
+                </Section>
+
+                <Section number={2} title="Pricing" subtitle="Per piece. Profit and margin update as you type.">
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} sm={6}>
+                      <TextField label="Cost per piece" name="costPerPiece" type="number" fullWidth value={form.costPerPiece} onChange={handleChange} required
+                        helperText="What you pay the vendor"
+                        InputProps={{ startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment> }}
+                        inputProps={{ min: 0, step: 'any', sx: NUMBER_SX }} />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField label="Selling price per piece" name="sellingPerPiece" type="number" fullWidth value={form.sellingPerPiece} onChange={handleChange} required
+                        helperText="What customers pay"
+                        InputProps={{ startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment> }}
+                        inputProps={{ min: 0, step: 'any', sx: NUMBER_SX }} />
+                    </Grid>
+                  </Grid>
+                  {preview.price > 0 && (
+                    <Box sx={{ mt: 2, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 1.5 }}>
+                      {[
+                        ['Profit / piece', formatMoney(preview.profit), preview.profit < 0 ? 'error.main' : 'success.main'],
+                        ['Margin', `${preview.margin}%`, preview.profit < 0 ? 'error.main' : 'text.primary'],
+                        ['Markup', preview.cost > 0 ? `${preview.markup}%` : '—', 'text.primary'],
+                      ].map(([label, value, color]) => (
+                        <Box key={label} sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
+                          <Typography variant="caption" color="text.secondary">{label}</Typography>
+                          <Typography sx={{ fontWeight: 800, color }}>{value}</Typography>
+                        </Box>
+                      ))}
+                    </Box>
+                  )}
+                  {preview.price > 0 && preview.profit < 0 && <Alert severity="warning" sx={{ mt: 1.5 }}>The selling price is below cost — you would lose money on every sale.</Alert>}
+                </Section>
+
+                <Section number={3} title="Opening stock & warranty" subtitle="How many you have right now.">
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} sm={4}>
+                      <TextField label="Cartons" name="cartonQuantity" type="number" fullWidth value={form.cartonQuantity} onChange={handleChange} required inputProps={{ min: 0, sx: NUMBER_SX }} />
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <TextField label="Pieces per carton" name="piecesPerCarton" type="number" fullWidth value={form.piecesPerCarton} onChange={handleChange} required inputProps={{ min: 0, sx: NUMBER_SX }} />
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <TextField label="Loose pieces" name="losePieces" type="number" fullWidth value={form.losePieces} onChange={handleChange} required inputProps={{ min: 0, sx: NUMBER_SX }} />
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <TextField label="Warranty (months)" name="warrantyMonths" type="number" fullWidth value={form.warrantyMonths} onChange={handleChange}
+                        helperText="0 for no warranty" inputProps={{ min: 0, sx: NUMBER_SX }} />
+                    </Grid>
+                  </Grid>
+                  <Box sx={{ mt: 1, p: 1.5, borderRadius: 2, bgcolor: alpha(theme.palette.primary.main, 0.08), display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Inventory2OutlinedIcon color="primary" fontSize="small" />
+                    <Typography variant="body2">
+                      Total opening stock: <strong>{preview.pieces.toLocaleString()} pieces</strong>
+                      {preview.perCarton > 0 && ` (${preview.cartons} × ${preview.perCarton} + ${preview.loose} loose)`}
+                    </Typography>
+                  </Box>
+                </Section>
+
+                <Section number={4} title="Identification" subtitle="How you find it at the counter and in the store.">
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} md={6}>
+                      <TextField label="SKU / barcode" name="SKU" fullWidth value={form.SKU} onChange={handleChange} required helperText="Must be unique. Scan it at the point of sale."
+                        InputProps={{ startAdornment: <InputAdornment position="start"><QrCodeIcon color="action" /></InputAdornment> }} />
+                    </Grid>
+                    <Grid item xs={12} md={6}>
+                      <TextField label="Warehouse / shelf location" name="warehouseAddress" fullWidth value={form.warehouseAddress} onChange={handleChange} placeholder="e.g. Main store, rack B3" helperText="Optional" />
+                    </Grid>
+                  </Grid>
+                </Section>
+              </Stack>
+            </Grid>
+
+            {/* Right: image, summary and save (stays in view on wide screens) */}
+            <Grid item xs={12} lg={4} sx={{ position: { lg: 'sticky' }, top: { lg: 88 } }}>
+              <Stack spacing={3}>
+                <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
+                  <Typography sx={{ fontWeight: 800, mb: 1.5 }}>Product image</Typography>
+                  <Box
+                    component="label"
+                    sx={{
+                      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 1, cursor: 'pointer',
+                      height: 190, borderRadius: 2.5, border: '2px dashed', borderColor: 'divider', overflow: 'hidden', bgcolor: 'action.hover',
+                      '&:hover': { borderColor: 'primary.main' },
+                    }}
+                  >
+                    {imagePreview ? (
+                      <Box component="img" src={imagePreview} alt="Product preview" sx={{ width: '100%', height: '100%', objectFit: 'contain', bgcolor: '#fff' }} />
+                    ) : (
+                      <>
+                        <AddPhotoAlternateOutlinedIcon sx={{ fontSize: 40, color: 'text.disabled' }} />
+                        <Typography variant="body2" color="text.secondary">Click to choose an image</Typography>
+                        <Typography variant="caption" color="text.disabled">JPG or PNG</Typography>
+                      </>
+                    )}
+                    <input type="file" accept="image/*" hidden onChange={handleImageChange} />
+                  </Box>
+                  {imageFile && !form.image && (
+                    <Button variant="contained" onClick={handleImageUpload} disabled={uploading} fullWidth sx={{ mt: 1.5, textTransform: 'none', fontWeight: 700 }}>
+                      {uploading ? <CircularProgress size={20} color="inherit" /> : 'Upload image'}
+                    </Button>
+                  )}
+                  {form.image && <Typography variant="body2" color="success.main" sx={{ mt: 1, fontWeight: 600, textAlign: 'center' }}>✓ Image uploaded</Typography>}
+                </Paper>
+
+                <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
+                  <Typography sx={{ fontWeight: 800, mb: 1.5 }}>Summary</Typography>
+                  {[
+                    ['Product', form.name || '—'],
+                    ['Total stock', `${preview.pieces.toLocaleString()} pcs`],
+                    ['Stock value at cost', formatMoney(preview.stockAtCost)],
+                    ['Stock value at selling price', formatMoney(preview.stockAtPrice)],
+                    ['Potential profit', formatMoney(preview.stockAtPrice - preview.stockAtCost)],
+                  ].map(([label, value]) => (
+                    <Box key={label} sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
+                      <Typography variant="body2" color="text.secondary">{label}</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 700, textAlign: 'right', wordBreak: 'break-word' }}>{value}</Typography>
+                    </Box>
+                  ))}
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5, lineHeight: 1.5 }}>
+                    Opening stock is posted once to your books at cost (quantity × cost per piece). Products with no quantity or no cost create no opening entry.
+                  </Typography>
+                  <Button type="submit" variant="contained" size="large" fullWidth sx={{ mt: 2, py: 1.4, fontWeight: 800, fontSize: '1rem', textTransform: 'none', borderRadius: 2.5 }}>
+                    Add product
+                  </Button>
+                </Paper>
+              </Stack>
+            </Grid>
+          </Grid>
+        </form>
 
         <Dialog open={newVendor.open} onClose={() => !newVendor.saving && setNewVendor((current) => ({ ...current, open: false }))} maxWidth="xs" fullWidth>
           <DialogTitle>Add new vendor</DialogTitle>

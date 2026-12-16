@@ -6,10 +6,11 @@ import {
   // Dialog imports
   Dialog, DialogTitle, DialogContent, DialogActions,
   InputAdornment, CircularProgress, Stack, Alert,
-  Chip, Autocomplete
+  Chip, Autocomplete, Tooltip, LinearProgress
 } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
-import useMediaQuery from '@mui/material/useMediaQuery';
+import { alpha, useTheme } from '@mui/material/styles';
+import { Link as RouterLink } from 'react-router-dom';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import { useSelector, useDispatch } from 'react-redux';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteIcon from '@mui/icons-material/Delete';
@@ -165,6 +166,25 @@ const ALL_PAYMENT_FIELDS = [
   'advanceAmount', 'advancePaymentDateTime', 'initialPayment', 'initialPaymentDateTime',
   'finalPayment', 'finalPaymentDateTime', 'cashPaid', 'cashPaymentDateTime',
 ];
+
+// A numbered card for one part of the purchase order.
+function POSection({ number, title, subtitle, action, children }) {
+  return (
+    <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: 3 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5, mb: 2.5, flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
+          <Box sx={{ width: 32, height: 32, borderRadius: '50%', display: 'grid', placeItems: 'center', bgcolor: 'primary.main', color: '#fff', fontWeight: 800, fontSize: '0.9rem', flexShrink: 0 }}>{number}</Box>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography sx={{ fontWeight: 800, fontSize: '1.05rem', lineHeight: 1.3 }}>{title}</Typography>
+            {subtitle && <Typography variant="body2" color="text.secondary">{subtitle}</Typography>}
+          </Box>
+        </Box>
+        {action}
+      </Box>
+      {children}
+    </Paper>
+  );
+}
 
 const NUMBER_INPUT_SX = { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } };
 
@@ -847,8 +867,6 @@ const AdminPurchaseOrder = () => {
   const dispatch = useDispatch();
   const products = useSelector((state) => Array.isArray(state.products.items) ? state.products.items : []);
   const theme = useTheme();
-  const isSm = useMediaQuery(theme.breakpoints.down('sm'));
-  const isMd = useMediaQuery(theme.breakpoints.down('md'));
 
   const [form, setForm] = useState(INITIAL_FORM);
   const [vendors, setVendors] = useState([]);
@@ -965,23 +983,7 @@ const AdminPurchaseOrder = () => {
   };
 
   // Item section styles
-  const itemCardSx = {
-    border: darkMode ? '1px solid rgba(255,255,255,0.1)' : '1px solid rgba(25,118,210,0.18)',
-    borderRadius: 2,
-    p: 2,
-    mb: 1,
-    background: darkMode ? 'rgba(255,255,255,0.03)' : 'rgba(25,118,210,0.02)',
-    position: 'relative',
-  };
 
-  const itemHeaderSx = {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    mb: 1.5,
-    pb: 1,
-    borderBottom: darkMode ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(25,118,210,0.12)',
-  };
 
   // ─── Handlers ──────────────────────────────────────────────────────────────
 
@@ -1252,71 +1254,12 @@ const AdminPurchaseOrder = () => {
 
   // ─── Styles ────────────────────────────────────────────────────────────────
 
-  const paperSx = {
-    width: '100%',
-    maxWidth: '1800px',
-    p: { xs: 2, sm: 4 },
-    borderRadius: 4,
-    background: darkMode ? 'rgba(30, 30, 30, 0.95)' : 'rgba(255, 255, 255, 0.98)',
-    backdropFilter: 'blur(10px)',
-    border: darkMode ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(255, 255, 255, 0.2)',
-    boxShadow: darkMode ? '0 20px 40px rgba(0,0,0,0.5)' : '0 20px 40px rgba(0,0,0,0.1)',
-  };
 
-  const headerSx = {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexDirection: { xs: 'column', sm: 'row' },
-    gap: 2,
-    mb: 2,
-    p: { xs: 2, sm: 3 },
-    borderRadius: { xs: 2, sm: 3 },
-    background: `linear-gradient(135deg, ${darkMode ? 'rgba(25,118,210,0.1)' : 'rgba(255,255,255,0.9)'} 0%, ${darkMode ? 'rgba(66,165,245,0.05)' : 'rgba(248,249,250,0.8)'} 100%)`,
-    backdropFilter: 'blur(10px)',
-    border: `1px solid ${darkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)'}`,
-    boxShadow: '0 8px 32px rgba(0,0,0,0.1)',
-    position: 'relative',
-    overflow: 'hidden',
-  };
 
-  const submitBtnSx = {
-    py: 1.25,
-    px: 3,
-    fontWeight: 700,
-    width: { xs: '100%', sm: 'auto' },
-    background: darkMode
-      ? 'linear-gradient(45deg, #90caf9, #64b5f6)'
-      : 'linear-gradient(45deg, #1976d2, #42a5f5)',
-    color: '#fff',
-    '&:hover': {
-      background: darkMode
-        ? 'linear-gradient(45deg, #64b5f6, #42a5f5)'
-        : 'linear-gradient(45deg, #1565c0, #2196f3)',
-      transform: 'translateY(-1px)',
-    },
-    transition: 'all 0.3s ease',
-  };
 
-  const addItemBtnSx = {
-    borderColor: darkMode ? 'rgba(144,202,249,0.6)' : undefined,
-    color: darkMode ? '#90caf9' : undefined,
-    '&:hover': {
-      borderColor: darkMode ? '#64b5f6' : undefined,
-      backgroundColor: darkMode ? 'rgba(100,181,246,0.08)' : 'rgba(25,118,210,0.08)',
-      transform: 'translateY(-1px)',
-    },
-    transition: 'all 0.3s ease',
-  };
 
   // ─── Sub-renders ───────────────────────────────────────────────────────────
 
-  const renderSectionHeader = (title) => (
-    <Grid item xs={12}>
-      <Typography variant="h6" sx={{ fontWeight: 700 }} gutterBottom>{title}</Typography>
-      <Divider sx={{ mb: 2 }} />
-    </Grid>
-  );
 
   const renderAdvancePaymentFields = () => (
     <>
@@ -1359,547 +1302,390 @@ const AdminPurchaseOrder = () => {
   );
 
   const totals = calculateTotals();
+  const money = (value) => `${poPrefix(form)}${(Number(value) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const totalPieces = form.items.reduce((sum, item) => sum + (Number(item.quantityOrdered) || 0), 0);
+  const paidSoFar = getTotalPaidAmount();
+  const remaining = getRemainingPayment();
+  const paymentStatus = derivePaymentStatus();
+  const statusColor = paymentStatus === 'Paid' ? 'success' : paymentStatus === 'Partially Paid' ? 'warning' : 'default';
+  const paymentTermsWithFields = ['Advance Payment', 'Partial Payment', 'Cash Payment'];
 
   // ─── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <Fade in timeout={500}>
-      <Box sx={{ minHeight: '100vh', background: darkMode ? '#0d1117' : '#f4f6fa' }}>
-        <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'flex-start', minHeight: '100vh', px: { xs: 1, sm: 1, md: 2 }, py: { xs: 2, sm: 3 } }}>
-          <Paper elevation={24} sx={paperSx}>
+    <Fade in timeout={400}>
+      <Box sx={{ width: '100%', pb: 4 }}>
+        {/* Header */}
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, gap: 2, flexWrap: 'wrap', mb: 3 }}>
+          <Box>
+            <Button component={RouterLink} to="/admin/purchases-report" startIcon={<ArrowBackIcon />} size="small" sx={{ ml: -0.5, mb: 0.5 }}>Purchase orders</Button>
+            <Typography variant="h5" sx={{ fontWeight: 800 }}>New purchase order</Typography>
+            <Typography variant="body2" color="text.secondary">Order stock from a vendor and record what you pay them.</Typography>
+          </Box>
+          <Box sx={{ textAlign: 'right' }}>
+            <Typography variant="caption" color="text.secondary">Grand total</Typography>
+            <Typography sx={{ fontWeight: 900, fontSize: '1.6rem', lineHeight: 1.2 }}>{money(totals.grandTotal)}</Typography>
+          </Box>
+        </Box>
 
-            {/* ── Header ── */}
-            <Box sx={headerSx}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, width: { xs: '100%', sm: 'auto' }, textAlign: { xs: 'center', sm: 'left' }, flexDirection: { xs: 'column', sm: 'row' } }}>
-                <Avatar sx={{ bgcolor: 'primary.main', width: { xs: 56, md: 64 }, height: { xs: 56, md: 64 } }}>
-                  <ReceiptIcon sx={{ fontSize: { xs: 32, md: 36 } }} />
-                </Avatar>
-                <Box>
-                  <Typography variant="h4" color="primary" sx={{ fontWeight: 700, fontSize: { xs: '1.5rem', sm: '2.25rem' } }}>
-                    Create Purchase Order
-                  </Typography>
-                  <Typography variant="body2" color={darkMode ? 'rgba(255,255,255,0.75)' : 'text.secondary'}>
-                    Fill in the details below to create a new purchase order
-                  </Typography>
-                </Box>
-              </Box>
-              <Box sx={{ textAlign: { xs: 'center', sm: 'right' }, width: { xs: '100%', sm: 'auto' } }}>
-                <Typography variant="overline" color="text.secondary">Grand Total</Typography>
-                <Typography variant="h5" sx={{ fontWeight: 700, fontSize: { xs: '1.25rem', sm: '1.5rem' } }}>
-                  {poPrefix(form)}{totals.grandTotal.toFixed(2)}
-                </Typography>
-              </Box>
-            </Box>
+        {success && <Alert severity="success" sx={{ mb: 2 }}>{success}</Alert>}
+        {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
 
-            <Divider sx={{ mb: 3 }} />
-
-            <form onSubmit={handleSubmit}>
-
-              {/* ── Alerts ── */}
-              {success && (
-                <Paper variant="outlined" sx={{ p: 2, mb: 3, borderColor: 'success.light', bgcolor: 'success.lighter', color: 'success.dark' }}>
-                  <Typography>{success}</Typography>
-                </Paper>
-              )}
-              {error && (
-                <Paper variant="outlined" sx={{ p: 2, mb: 3, borderColor: 'error.light', bgcolor: 'error.lighter', color: 'error.dark' }}>
-                  <Typography>{error}</Typography>
-                </Paper>
-              )}
-
-              <Grid container spacing={{ xs: 2, sm: 3 }} sx={{ width: '100%' }}>
-                {/* ── Vendor ── */}
-                {renderSectionHeader('Vendor')}
-
-                <Grid item xs={12} sm={6} md={4}>
-                  <FormControl fullWidth required>
-                    <InputLabel>Vendor</InputLabel>
-                    <Select name="vendorName" value={form.vendorName} label="Vendor" onChange={handleChange}>
-                      {vendors.map((v) => {
-                        const vendorName = getVendorName(v);
-                        return <MenuItem key={v._id || vendorName} value={vendorName}>{vendorName}</MenuItem>;
-                      })}
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} md={6}>
-                  <TextField label="Vendor Address" name="vendorAddress" value={form.vendorAddress} onChange={handleChange} fullWidth />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Vendor Phone" name="vendorPhone" value={form.vendorPhone} onChange={handleChange} fullWidth />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Vendor Email" name="vendorEmail" value={form.vendorEmail} onChange={handleChange} fullWidth />
-                </Grid>
-
-                <Divider sx={{ my: 1.5, width: '100%' }} />
-
-                {form.items.map((item, idx) => (
-                  <Grid item xs={12} key={idx}>
-                    <Box sx={itemCardSx}>
-                      {/* Item header row */}
-                      <Box sx={itemHeaderSx}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                          <Box sx={{
-                            width: 28, height: 28, borderRadius: '50%',
-                            bgcolor: 'primary.main', color: '#fff',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            fontWeight: 700, fontSize: '0.8rem', flexShrink: 0,
-                          }}>
-                            {idx + 1}
-                          </Box>
-                          <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'primary.main' }}>
-                            Item {idx + 1}
-                          </Typography>
-                          {item.itemCode && (
-                            <Chip label={item.itemCode} size="small" variant="outlined" color="primary" sx={{ ml: 0.5 }} />
-                          )}
-                        </Box>
-                        <IconButton
-                          onClick={() => removeItem(idx)}
-                          color="error"
-                          size="small"
-                          disabled={form.items.length === 1}
-                        >
-                          <DeleteIcon fontSize="small" />
-                        </IconButton>
-                      </Box>
-                      <Grid container spacing={1.5}>
-                        <Grid item xs={12} sm={6} md={2}>
-                          <FormControl fullWidth>
-                            <InputLabel>Item Source</InputLabel>
-                            <Select
-                              name="itemSource"
-                              value={item.itemSource || 'AdminProductList'}
-                              label="Item Source"
-                              onChange={(e) => handleItemSourceChange(idx, e.target.value)}
-                            >
-                              <MenuItem value="AdminProductList">Existing product</MenuItem>
-                              <MenuItem value="NewProduct">New Product</MenuItem>
-                            </Select>
-                          </FormControl>
-                        </Grid>
-
-                    {/* Re-open dialog button if source is NewProduct and no item code yet */}
-                    {item.itemSource === 'NewProduct' && !item.itemCode && (
-                      <Grid item xs={12} sm={6} md={2}>
-                        <Button
-                          variant="outlined"
-                          color="primary"
-                          fullWidth
-                          startIcon={<AddIcon />}
-                          onClick={() => {
-                            setAddProductTargetIdx(idx);
-                            setAddProductDialogOpen(true);
-                          }}
-                          sx={{ height: '56px', borderRadius: 2, borderStyle: 'dashed' }}
-                        >
-                          Fill Product Info
-                        </Button>
-                      </Grid>
-                    )}
-
-                    <Grid item xs={12} sm={6} md={2}>
-                      {item.itemSource !== 'NewProduct' ? (
-                        <FormControl fullWidth>
-                          <InputLabel>Item Code/SKU</InputLabel>
-                          <Select name="itemCode" value={item.itemCode} label="Item Code/SKU" onChange={(e) => handleItemChange(idx, e)} required>
-                            {filteredProducts.map((p) => (
-                              <MenuItem key={p.SKU} value={p.SKU}>{p.SKU} - {p.name}</MenuItem>
-                            ))}
-                          </Select>
-                        </FormControl>
-                      ) : (
-                        <TextField
-                          label="Item Code/SKU"
-                          name="itemCode"
-                          value={item.itemCode}
-                          onChange={(e) => handleItemChange(idx, e)}
-                          fullWidth
-                          required
-                          InputProps={{
-                            readOnly: !!item.itemCode,
-                            endAdornment: item.itemCode
-                              ? (
-                                <InputAdornment position="end">
-                                  <Chip label="Auto-filled" size="small" color="success" variant="outlined" />
-                                </InputAdornment>
-                              )
-                              : null,
-                          }}
-                        />
-                      )}
-                    </Grid>
-
-                    <Grid item xs={12} sm={6} md={2}>
-                      <TextField label="Item Name" name="itemName" value={item.itemName} onChange={(e) => handleItemChange(idx, e)} fullWidth required />
-                    </Grid>
-                    <Grid item xs={12} sm={6} md={2}>
-                      <TextField label="Description" name="description" value={item.description} onChange={(e) => handleItemChange(idx, e)} fullWidth />
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={1}>
-                      <TextField
-                        label="Carton Qty"
-                        name="cartonQuantity"
-                        value={item.cartonQuantity}
-                        onChange={(e) => handleItemChange(idx, e)}
-                        type="number"
-                        fullWidth
-                        inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                      />
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={1}>
-                      <TextField
-                        label="Pcs/Carton"
-                        name="piecesPerCarton"
-                        value={item.piecesPerCarton || ''}
-                        onChange={(e) => handleItemChange(idx, e)}
-                        type="number"
-                        fullWidth
-                        inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                      />
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={1}>
-                      <TextField
-                        label="Loose Pcs"
-                        name="losePieces"
-                        value={item.losePieces}
-                        onChange={(e) => handleItemChange(idx, e)}
-                        type="number"
-                        fullWidth
-                        inputProps={{ min: 0, sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }}
-                      />
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={1}>
-                      <TextField
-                        label="Total Qty"
-                        name="quantityOrdered"
-                        value={item.quantityOrdered}
-                        fullWidth
-                        InputProps={{ readOnly: true }}
-                        helperText="Auto"
-                      />
-                    </Grid>
-                    <Grid item xs={12} sm={6} md={1}>
-                      <FormControl fullWidth>
-                        <InputLabel>UOM</InputLabel>
-                        <Select name="uom" value={item.uom} label="UOM" onChange={(e) => handleItemChange(idx, e)}>
-                          {DEFAULT_UOM.map((u) => <MenuItem key={u} value={u}>{u}</MenuItem>)}
+        <form onSubmit={handleSubmit}>
+          <Grid container spacing={3} alignItems="flex-start">
+            {/* Left: the order */}
+            <Grid item xs={12} lg={8}>
+              <Stack spacing={3}>
+                <POSection number={1} title="Vendor" subtitle="Who you are buying from.">
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} md={6}>
+                      <FormControl fullWidth required>
+                        <InputLabel>Vendor</InputLabel>
+                        <Select name="vendorName" value={form.vendorName} label="Vendor" onChange={handleChange}>
+                          {vendors.map((v) => {
+                            const vendorName = getVendorName(v);
+                            return <MenuItem key={v._id || vendorName} value={vendorName}>{vendorName}</MenuItem>;
+                          })}
                         </Select>
                       </FormControl>
                     </Grid>
-                    <Grid item xs={12} sm={6} md={1}>
-                      <TextField label="Per Piece Price" name="perPiecePrice" value={item.perPiecePrice} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth required inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
+                    <Grid item xs={12} sm={6} md={3}>
+                      <TextField label="Phone" name="vendorPhone" value={form.vendorPhone} onChange={handleChange} fullWidth />
                     </Grid>
-                    <Grid item xs={12} sm={6} md={1}>
-                      <TextField label="Unit Price" name="unitPrice" value={item.unitPrice} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth required InputProps={{ readOnly: true }} />
+                    <Grid item xs={12} sm={6} md={3}>
+                      <TextField label="Email" name="vendorEmail" value={form.vendorEmail} onChange={handleChange} fullWidth />
                     </Grid>
-                    <Grid item xs={12} sm={6} md={1}>
-                      <TextField label={`Tax (${currencyPrefix().trim()})`} name="tax" value={item.tax} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
+                    <Grid item xs={12}>
+                      <TextField label="Vendor address" name="vendorAddress" value={form.vendorAddress} onChange={handleChange} fullWidth />
                     </Grid>
-                    <Grid item xs={12} sm={6} md={1}>
-                      <TextField label={`Discount (${currencyPrefix().trim()})`} name="discount" value={item.discount} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
-                    </Grid>
-                      </Grid>
-                    </Box>
                   </Grid>
-                ))}
-
-                <Grid item xs={12}>
-                  <Button startIcon={<AddIcon />} onClick={addItem} variant="outlined" color="primary" sx={addItemBtnSx}>
-                    Add Item
-                  </Button>
-                </Grid>
-
-                <Divider sx={{ my: 1.5, width: '100%' }} />
-
-                {/* ── Ship To ── */}
-                {renderSectionHeader('Ship To')}
-
-                <Grid item xs={12} sm={6} md={4}>
-                  <Autocomplete
-                    freeSolo
-                    options={pastContacts}
-                    getOptionLabel={(option) => typeof option === 'string' ? option : option.shipToName}
-                    value={form.shipToName}
-                    onChange={(event, newValue) => {
-                      if (typeof newValue === 'object' && newValue !== null) {
-                        setForm(prev => ({
-                          ...prev,
-                          shipToName: newValue.shipToName,
-                          shipToPhone: newValue.shipToPhone,
-                          shipToEmail: newValue.shipToEmail,
-                          shipToAddress: newValue.shipToAddress,
-                        }));
-                      } else {
-                        setForm(prev => ({ ...prev, shipToName: newValue || '' }));
-                      }
-                    }}
-                    onInputChange={(event, newInputValue) => {
-                      setForm(prev => ({ ...prev, shipToName: newInputValue }));
-                    }}
-                    renderInput={(params) => (
-                      <TextField {...params} label="Contact Person Name" name="shipToName" fullWidth required />
-                    )}
-                  />
-                </Grid>
-                <Grid item xs={12} sm={6} md={4}>
-                  <TextField label="Contact Number" name="shipToPhone" value={form.shipToPhone} onChange={handleChange} fullWidth required />
-                </Grid>
-                <Grid item xs={12} sm={6} md={4}>
-                  <TextField label="Email" name="shipToEmail" type="email" value={form.shipToEmail} onChange={handleChange} fullWidth required />
-                </Grid>
-                <Grid item xs={12}>
-                  <TextField label="Shipping Address" name="shipToAddress" value={form.shipToAddress} onChange={handleChange} fullWidth multiline rows={2} required />
-                </Grid>
-
-                <Divider sx={{ my: 1.5, width: '100%' }} />
-
-                {/* ── Line Items ── */}
-                <Grid item xs={12}>
-                  <Typography variant="h6" sx={{ fontWeight: 700 }} mb={1}>Items</Typography>
-                  {form.vendorName
-                    ? <Typography variant="body2" color="info.main" mb={1}>Showing {filteredProducts.length} product(s) from vendor: {form.vendorName}</Typography>
-                    : <Typography variant="body2" color="warning.main" mb={1}>Please select a vendor first to see available products</Typography>
-                  }
-                </Grid>
-
-                {/* ── Totals ── */}
-                {renderSectionHeader('Totals')}
-
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Subtotal" value={totals.subtotal.toFixed(2)} fullWidth InputProps={{ readOnly: true }} />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Tax Total" value={totals.taxTotal.toFixed(2)} fullWidth InputProps={{ readOnly: true }} />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Shipping Charges" name="shippingCharges" type="number" value={form.shippingCharges} onChange={handleChange} fullWidth inputProps={{ min: 0, step: '0.01', sx: { '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' }, '&[type=number]': { MozAppearance: 'textfield' } } }} />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Discount Total" value={totals.discountTotal.toFixed(2)} fullWidth InputProps={{ readOnly: true }} />
-                </Grid>
-                <Grid item xs={12} sm={6} md={6}>
-                  <TextField label="Grand Total" value={totals.grandTotal.toFixed(2)} fullWidth InputProps={{ readOnly: true, sx: { fontSize: '1.25rem', fontWeight: 'bold', '& input': { textAlign: 'right' } } }} />
-                </Grid>
-                <Grid item xs={12} sm={6} md={6}>
-                  <TextField label="Calculated Status" value={getPOStatus()} fullWidth InputProps={{ readOnly: true }} />
-                </Grid>
-
-                <Divider sx={{ my: 1.5, width: '100%' }} />
-
-                {/* ── Payment & Delivery ── */}
-                {renderSectionHeader('Payment & Delivery')}
-
-                <Grid item xs={12} sm={6} md={3}>
-                  <FormControl fullWidth>
-                    <InputLabel>Payment Terms</InputLabel>
-                    <Select name="paymentTerms" value={form.paymentTerms} label="Payment Terms" onChange={handleChange}>
-                      {PO_PAYMENT_TERMS.map((t) => (
-                        <MenuItem key={t} value={t}>{t}</MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
-                </Grid>
-
-                {['Net 30', 'Net 60'].includes(form.paymentTerms) && (
-                  <Grid item xs={12} sm={6} md={3}>
-                    <TextField label="Due Date" name="dueDate" value={form.dueDate} type="date" fullWidth InputLabelProps={{ shrink: true }} InputProps={{ readOnly: true }} />
-                  </Grid>
-                )}
-
-                {form.paymentTerms === 'Advance Payment' && renderAdvancePaymentFields()}
-                {form.paymentTerms === 'Partial Payment' && renderPartialPaymentFields()}
-                {getPaymentOverage() > 0 && ['Advance Payment', 'Partial Payment', 'Cash Payment'].includes(form.paymentTerms) && (
-                  <Grid item xs={12}>
-                    <Alert severity="warning" sx={{ py: 0.25 }}>
-                      Payments exceed the purchase order total by {currencyPrefix()}{getPaymentOverage().toFixed(2)}.
+                  {!vendors.length && (
+                    <Alert severity="info" sx={{ mt: 2 }} action={<Button color="inherit" size="small" component={RouterLink} to="/admin/vendors/add">Add vendor</Button>}>
+                      You have no vendors yet. Add one first.
                     </Alert>
-                  </Grid>
-                )}
+                  )}
+                </POSection>
 
-                {form.paymentTerms === 'Cash Payment' && (
-                  <>
-                    <Grid item xs={12} sm={6} md={3}>
-                      <TextField
-                        label="Cash Paid"
-                        name="cashPaid"
-                        value={form.cashPaid}
-                        onChange={handleChange}
-                        type="number"
-                        fullWidth
-                        required
-                        inputProps={{
-                          min: 0,
-                          step: 'any',
-                          sx: {
-                            '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': { display: 'none' },
-                            '&[type=number]': { MozAppearance: 'textfield' },
-                          color: arePaymentsInsufficient() ? 'error.main' : undefined,
+                <POSection
+                  number={2}
+                  title="Items"
+                  subtitle={form.vendorName ? `${filteredProducts.length} product${filteredProducts.length === 1 ? '' : 's'} from ${form.vendorName} to choose from, or add a new product.` : 'Choose a vendor first to see their products.'}
+                  action={<Button startIcon={<AddIcon />} onClick={addItem} variant="outlined" size="small" sx={{ textTransform: 'none', fontWeight: 700 }}>Add item</Button>}
+                >
+                  <Stack spacing={2}>
+                    {form.items.map((item, idx) => {
+                      const lineTotal = roundMoney((Number(item.unitPrice) || 0) + (Number(item.tax) || 0) - (Number(item.discount) || 0));
+                      return (
+                        <Box key={idx} sx={{ p: { xs: 1.5, md: 2 }, borderRadius: 2.5, border: 1, borderColor: 'divider', bgcolor: alpha(theme.palette.primary.main, darkMode ? 0.04 : 0.02) }}>
+                          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 1.5 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                              <Box sx={{ width: 26, height: 26, borderRadius: '50%', bgcolor: 'primary.main', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 800, fontSize: '0.8rem', flexShrink: 0 }}>{idx + 1}</Box>
+                              <Typography sx={{ fontWeight: 700 }} noWrap>{item.itemName || `Item ${idx + 1}`}</Typography>
+                              {item.itemCode && <Chip label={item.itemCode} size="small" variant="outlined" color="primary" />}
+                            </Box>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                              <Typography sx={{ fontWeight: 800, whiteSpace: 'nowrap' }}>{money(lineTotal)}</Typography>
+                              <Tooltip title={form.items.length === 1 ? 'An order needs at least one item' : 'Remove item'}>
+                                <span>
+                                  <IconButton onClick={() => removeItem(idx)} color="error" size="small" disabled={form.items.length === 1} aria-label={`Remove item ${idx + 1}`}><DeleteIcon fontSize="small" /></IconButton>
+                                </span>
+                              </Tooltip>
+                            </Box>
+                          </Box>
+
+                          <Grid container spacing={1.5}>
+                            <Grid item xs={12} sm={4} md={3}>
+                              <FormControl fullWidth size="small">
+                                <InputLabel>Product</InputLabel>
+                                <Select name="itemSource" value={item.itemSource || 'AdminProductList'} label="Product" onChange={(e) => handleItemSourceChange(idx, e.target.value)}>
+                                  <MenuItem value="AdminProductList">Existing product</MenuItem>
+                                  <MenuItem value="NewProduct">New product</MenuItem>
+                                </Select>
+                              </FormControl>
+                            </Grid>
+                            <Grid item xs={12} sm={8} md={4}>
+                              {item.itemSource !== 'NewProduct' ? (
+                                <FormControl fullWidth size="small" required>
+                                  <InputLabel>SKU / product</InputLabel>
+                                  <Select name="itemCode" value={item.itemCode} label="SKU / product" onChange={(e) => handleItemChange(idx, e)}>
+                                    {filteredProducts.map((p) => <MenuItem key={p.SKU} value={p.SKU}>{p.SKU} — {p.name}</MenuItem>)}
+                                  </Select>
+                                </FormControl>
+                              ) : item.itemCode ? (
+                                <TextField label="SKU" name="itemCode" value={item.itemCode} fullWidth size="small" required
+                                  InputProps={{ readOnly: true, endAdornment: <InputAdornment position="end"><Chip label="New" size="small" color="success" variant="outlined" /></InputAdornment> }} />
+                              ) : (
+                                <Button variant="outlined" fullWidth startIcon={<AddIcon />} onClick={() => { setAddProductTargetIdx(idx); setAddProductDialogOpen(true); }}
+                                  sx={{ height: 40, borderStyle: 'dashed', textTransform: 'none', fontWeight: 700 }}>
+                                  Fill in new product details
+                                </Button>
+                              )}
+                            </Grid>
+                            <Grid item xs={12} md={5}>
+                              <TextField label="Item name" name="itemName" value={item.itemName} onChange={(e) => handleItemChange(idx, e)} fullWidth size="small" required />
+                            </Grid>
+
+                            <Grid item xs={4} sm={2}>
+                              <TextField label="Cartons" name="cartonQuantity" value={item.cartonQuantity} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth size="small" inputProps={{ min: 0, sx: NUMBER_INPUT_SX }} />
+                            </Grid>
+                            <Grid item xs={4} sm={2}>
+                              <TextField label="Per carton" name="piecesPerCarton" value={item.piecesPerCarton || ''} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth size="small" inputProps={{ min: 0, sx: NUMBER_INPUT_SX }} />
+                            </Grid>
+                            <Grid item xs={4} sm={2}>
+                              <TextField label="Loose" name="losePieces" value={item.losePieces} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth size="small" inputProps={{ min: 0, sx: NUMBER_INPUT_SX }} />
+                            </Grid>
+                            <Grid item xs={6} sm={3} md={2}>
+                              <TextField label="Total qty" value={item.quantityOrdered} fullWidth size="small" InputProps={{ readOnly: true }}
+                                sx={{ '& .MuiOutlinedInput-root': { bgcolor: 'action.hover', fontWeight: 700 } }} />
+                            </Grid>
+                            <Grid item xs={6} sm={3} md={2}>
+                              <FormControl fullWidth size="small">
+                                <InputLabel>Unit</InputLabel>
+                                <Select name="uom" value={item.uom} label="Unit" onChange={(e) => handleItemChange(idx, e)}>
+                                  {DEFAULT_UOM.map((u) => <MenuItem key={u} value={u}>{u}</MenuItem>)}
+                                </Select>
+                              </FormControl>
+                            </Grid>
+                            <Grid item xs={12} sm={4} md={2}>
+                              <TextField label="Price per piece" name="perPiecePrice" value={item.perPiecePrice} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth size="small" required
+                                InputProps={{ startAdornment: <InputAdornment position="start">{poPrefix(form).trim()}</InputAdornment> }} inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
+                            </Grid>
+
+                            <Grid item xs={12} sm={4} md={3}>
+                              <TextField label="Amount (qty × price)" name="unitPrice" value={item.unitPrice} fullWidth size="small" required InputProps={{ readOnly: true }}
+                                sx={{ '& .MuiOutlinedInput-root': { bgcolor: 'action.hover' } }} />
+                            </Grid>
+                            <Grid item xs={6} sm={2} md={2}>
+                              <TextField label="Tax" name="tax" value={item.tax} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth size="small" inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
+                            </Grid>
+                            <Grid item xs={6} sm={2} md={2}>
+                              <TextField label="Discount" name="discount" value={item.discount} onChange={(e) => handleItemChange(idx, e)} type="number" fullWidth size="small" inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
+                            </Grid>
+                            <Grid item xs={12} md={5}>
+                              <TextField label="Description (optional)" name="description" value={item.description} onChange={(e) => handleItemChange(idx, e)} fullWidth size="small" />
+                            </Grid>
+                          </Grid>
+                        </Box>
+                      );
+                    })}
+                    <Button startIcon={<AddIcon />} onClick={addItem} variant="outlined" fullWidth sx={{ py: 1.25, borderStyle: 'dashed', textTransform: 'none', fontWeight: 700 }}>
+                      Add another item
+                    </Button>
+                  </Stack>
+                </POSection>
+
+                <POSection number={3} title="Ship to" subtitle="Where the vendor should deliver. Past contacts appear as you type.">
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} md={4}>
+                      <Autocomplete
+                        freeSolo
+                        options={pastContacts}
+                        getOptionLabel={(option) => (typeof option === 'string' ? option : option.shipToName)}
+                        value={form.shipToName}
+                        onChange={(event, newValue) => {
+                          if (typeof newValue === 'object' && newValue !== null) {
+                            setForm((prev) => ({ ...prev, shipToName: newValue.shipToName, shipToPhone: newValue.shipToPhone, shipToEmail: newValue.shipToEmail, shipToAddress: newValue.shipToAddress }));
+                          } else {
+                            setForm((prev) => ({ ...prev, shipToName: newValue || '' }));
                           }
                         }}
-                        sx={{
-                          '& .MuiOutlinedInput-root': {
-                            '& fieldset': {
-                              borderColor: arePaymentsInsufficient() ? 'error.main' : undefined,
-                            },
-                            '&:hover fieldset': {
-                              borderColor: arePaymentsInsufficient() ? 'error.main' : undefined,
-                            },
-                            '&.Mui-focused fieldset': {
-                              borderColor: arePaymentsInsufficient() ? 'error.main' : undefined,
-                            },
-                          },
-                          '& .MuiInputLabel-root': {
-                            color: arePaymentsInsufficient() ? 'error.main' : undefined,
-                          },
-                        }}
+                        onInputChange={(event, newInputValue) => setForm((prev) => ({ ...prev, shipToName: newInputValue }))}
+                        renderInput={(params) => <TextField {...params} label="Contact person" name="shipToName" fullWidth required />}
                       />
                     </Grid>
+                    <Grid item xs={12} sm={6} md={4}>
+                      <TextField label="Contact number" name="shipToPhone" value={form.shipToPhone} onChange={handleChange} fullWidth required />
+                    </Grid>
+                    <Grid item xs={12} sm={6} md={4}>
+                      <TextField label="Email" name="shipToEmail" type="email" value={form.shipToEmail} onChange={handleChange} fullWidth required />
+                    </Grid>
+                    <Grid item xs={12}>
+                      <TextField label="Shipping address" name="shipToAddress" value={form.shipToAddress} onChange={handleChange} fullWidth multiline minRows={2} required />
+                    </Grid>
+                  </Grid>
+                </POSection>
+
+                <POSection number={4} title="Payment & delivery" subtitle="How and when you pay the vendor.">
+                  <Grid container spacing={2}>
                     <Grid item xs={12} sm={6} md={3}>
-                      <TextField label="Cash Payment Date & Time" name="cashPaymentDateTime" value={form.cashPaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth InputLabelProps={{ shrink: true }} />
+                      <FormControl fullWidth>
+                        <InputLabel>Payment terms</InputLabel>
+                        <Select name="paymentTerms" value={form.paymentTerms} label="Payment terms" onChange={handleChange}>
+                          {PO_PAYMENT_TERMS.map((t) => <MenuItem key={t} value={t}>{t}</MenuItem>)}
+                        </Select>
+                      </FormControl>
                     </Grid>
                     <Grid item xs={12} sm={6} md={3}>
-                      <TextField
-                        label="Remaining Payment"
-                        value={getRemainingPayment().toFixed(2)}
-                        fullWidth
-                        InputProps={{
-                          readOnly: true,
-                          sx: {
-                            color: arePaymentsInsufficient() ? 'error.main' : 'text.primary',
-                            fontWeight: arePaymentsInsufficient() ? 'bold' : 'normal',
-                          }
-                        }}
-                        sx={{
-                          '& .MuiOutlinedInput-root': {
-                            '& fieldset': {
-                              borderColor: arePaymentsInsufficient() ? 'error.main' : undefined,
-                            },
-                          },
-                          '& .MuiInputLabel-root': {
-                            color: arePaymentsInsufficient() ? 'error.main' : undefined,
-                          },
-                        }}
-                      />
+                      <FormControl fullWidth required>
+                        <InputLabel>Payment method</InputLabel>
+                        <Select name="paymentMethod" value={form.paymentMethod} label="Payment method" onChange={handleChange}>
+                          <MenuItem value=""><em>Select payment method</em></MenuItem>
+                          {PAYMENT_METHOD_OPTIONS.map((m) => <MenuItem key={m} value={m}>{m}</MenuItem>)}
+                        </Select>
+                      </FormControl>
                     </Grid>
-                  </>
-                )}
+                    {['Net 30', 'Net 60'].includes(form.paymentTerms) && (
+                      <Grid item xs={12} sm={6} md={3}>
+                        <TextField label="Due date" name="dueDate" value={form.dueDate} type="date" fullWidth InputLabelProps={{ shrink: true }} InputProps={{ readOnly: true }} />
+                      </Grid>
+                    )}
+                    {form.paymentMethod === 'Bank Transfer' && (
+                      <Grid item xs={12} sm={6} md={3}>
+                        <TextField name="bankReceipt" label="Bank receipt (PNG/JPG/PDF)" type="file" inputProps={{ accept: '.png,.jpg,.jpeg,.pdf' }} onChange={handleFileChange} fullWidth InputLabelProps={{ shrink: true }} />
+                      </Grid>
+                    )}
+                    {form.paymentMethod === 'Cheque' && (
+                      <Grid item xs={12} sm={6} md={3}>
+                        <TextField name="chequeReceipt" label="Cheque image (PNG/JPG/PDF)" type="file" inputProps={{ accept: '.png,.jpg,.jpeg,.pdf' }} onChange={handleFileChange} fullWidth InputLabelProps={{ shrink: true }} />
+                      </Grid>
+                    )}
 
-                <Grid item xs={12} sm={6} md={3}>
-                  <FormControl fullWidth>
-                    <InputLabel>Payment Method</InputLabel>
-                    <Select name="paymentMethod" value={form.paymentMethod} label="Payment Method" onChange={handleChange} required>
-                      <MenuItem value=""><em>Select Payment Method</em></MenuItem>
-                      {PAYMENT_METHOD_OPTIONS.map((m) => <MenuItem key={m} value={m}>{m}</MenuItem>)}
-                    </Select>
-                  </FormControl>
-                </Grid>
+                    {paymentTermsWithFields.includes(form.paymentTerms) && (
+                      <Grid item xs={12}><Divider textAlign="left"><Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>PAYMENTS</Typography></Divider></Grid>
+                    )}
+                    {form.paymentTerms === 'Advance Payment' && renderAdvancePaymentFields()}
+                    {form.paymentTerms === 'Partial Payment' && renderPartialPaymentFields()}
+                    {form.paymentTerms === 'Cash Payment' && (
+                      <>
+                        <Grid item xs={12} sm={6} md={3}>
+                          <TextField label="Cash paid" name="cashPaid" value={form.cashPaid} onChange={handleChange} type="number" fullWidth required
+                            error={arePaymentsInsufficient()} helperText={arePaymentsInsufficient() ? 'Less than the order total' : ' '}
+                            inputProps={{ min: 0, step: 'any', sx: NUMBER_INPUT_SX }} />
+                        </Grid>
+                        <Grid item xs={12} sm={6} md={3}>
+                          <TextField label="Cash payment date & time" name="cashPaymentDateTime" value={form.cashPaymentDateTime} onChange={handleChange} type="datetime-local" fullWidth InputLabelProps={{ shrink: true }} />
+                        </Grid>
+                        <Grid item xs={12} sm={6} md={3}>
+                          <TextField label="Remaining payment" value={getRemainingPayment().toFixed(2)} fullWidth InputProps={{ readOnly: true }} error={arePaymentsInsufficient()} sx={remainingPaymentSx} />
+                        </Grid>
+                      </>
+                    )}
+                    {getPaymentOverage() > 0 && paymentTermsWithFields.includes(form.paymentTerms) && (
+                      <Grid item xs={12}>
+                        <Alert severity="warning">Payments are {money(getPaymentOverage())} more than the order total.</Alert>
+                      </Grid>
+                    )}
 
-                {form.paymentMethod === 'Bank Transfer' && (
-                  <Grid item xs={12} sm={6} md={3}>
-                    <TextField name="bankReceipt" label="Upload Bank Receipt (PNG/JPG/PDF)" type="file" inputProps={{ accept: '.png,.jpg,.jpeg,.pdf' }} onChange={handleFileChange} fullWidth />
+                    <Grid item xs={12}><Divider textAlign="left"><Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>DELIVERY</Typography></Divider></Grid>
+                    <Grid item xs={12} sm={6} md={4}>
+                      <FormControl fullWidth>
+                        <InputLabel>Delivery method</InputLabel>
+                        <Select name="deliveryMethod" value={form.deliveryMethod} label="Delivery method" onChange={handleChange}>
+                          {DEFAULT_DELIVERY_METHODS.map((m) => <MenuItem key={m} value={m}>{m}</MenuItem>)}
+                        </Select>
+                      </FormControl>
+                    </Grid>
+                    <Grid item xs={12} sm={6} md={4}>
+                      <TextField label="Expected delivery date" name="expectedDeliveryDate" value={form.expectedDeliveryDate} onChange={handleChange} type="date" fullWidth InputLabelProps={{ shrink: true }} />
+                    </Grid>
+                    <Grid item xs={12} md={4}>
+                      <TextField label="Delivery location / warehouse" name="deliveryLocation" value={form.deliveryLocation} onChange={handleChange} fullWidth />
+                    </Grid>
                   </Grid>
-                )}
-                {form.paymentMethod === 'Cheque' && (
-                  <Grid item xs={12} sm={6} md={3}>
-                    <TextField name="chequeReceipt" label="Upload Cheque (PNG/JPG/PDF)" type="file" inputProps={{ accept: '.png,.jpg,.jpeg,.pdf' }} onChange={handleFileChange} fullWidth />
+                </POSection>
+
+                <POSection number={5} title="Order details" subtitle="Reference number, dates and who prepared it.">
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} sm={6} md={3}>
+                      <TextField label="PO number" name="poNumber" value={form.poNumber} onChange={handleChange} fullWidth placeholder="Leave blank for automatic" InputLabelProps={{ shrink: true }} />
+                    </Grid>
+                    <Grid item xs={12} sm={6} md={3}>
+                      <TextField label="PO date" name="poDate" value={form.poDate} onChange={handleChange} type="date" fullWidth InputLabelProps={{ shrink: true }} required />
+                    </Grid>
+                    <Grid item xs={12} sm={6} md={3}>
+                      <FormControl fullWidth>
+                        <InputLabel>Order status</InputLabel>
+                        <Select name="orderStatus" value={form.orderStatus} label="Order status" onChange={handleChange}>
+                          {DEFAULT_STATUS.map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
+                        </Select>
+                      </FormControl>
+                    </Grid>
+                    <Grid item xs={12} sm={6} md={3}>
+                      <FormControl fullWidth>
+                        <InputLabel>Currency</InputLabel>
+                        <Select name="currency" value={form.currency} label="Currency" onChange={handleChange}>
+                          {DEFAULT_CURRENCY.map((c) => <MenuItem key={c} value={c}>{CURRENCY_LABELS[c] ? CURRENCY_LABELS[c]() : c}</MenuItem>)}
+                        </Select>
+                      </FormControl>
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <FormControl fullWidth>
+                        <InputLabel>Purchase type</InputLabel>
+                        <Select name="purchaseType" value={form.purchaseType} label="Purchase type" onChange={handleChange}>
+                          {DEFAULT_PURCHASE_TYPES.map((t) => <MenuItem key={t} value={t}>{t}</MenuItem>)}
+                        </Select>
+                      </FormControl>
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <TextField label="Created by" name="createdBy" value={form.createdBy} onChange={handleChange} fullWidth />
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <TextField label="Approved by" name="approvedBy" value={form.approvedBy} onChange={handleChange} fullWidth />
+                    </Grid>
+                    <Grid item xs={12}>
+                      <TextField label="Reference / notes" name="reference" value={form.reference} onChange={handleChange} fullWidth multiline minRows={2} placeholder="Optional notes for this purchase order" />
+                    </Grid>
                   </Grid>
-                )}
+                </POSection>
+              </Stack>
+            </Grid>
 
-                <Grid item xs={12} sm={6} md={3}>
-                  <FormControl fullWidth>
-                    <InputLabel>Delivery Method</InputLabel>
-                    <Select name="deliveryMethod" value={form.deliveryMethod} label="Delivery Method" onChange={handleChange}>
-                      {DEFAULT_DELIVERY_METHODS.map((m) => <MenuItem key={m} value={m}>{m}</MenuItem>)}
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Delivery Location/Warehouse" name="deliveryLocation" value={form.deliveryLocation} onChange={handleChange} fullWidth />
-                </Grid>
-
-                <Divider sx={{ my: 1.5, width: '100%' }} />
-
-                {/* ── PO Details ── */}
-                {renderSectionHeader('PO Details')}
-
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="PO Number" name="poNumber" value={form.poNumber} onChange={handleChange} fullWidth placeholder="Auto or manual" />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <FormControl fullWidth>
-                    <InputLabel>Payment Status</InputLabel>
-                    <Select name="paymentStatus" value={derivePaymentStatus()} label="Payment Status" disabled>
-                      <MenuItem value="Unpaid">Unpaid</MenuItem>
-                      <MenuItem value="Partially Paid">Partially Paid</MenuItem>
-                      <MenuItem value="Paid">Paid</MenuItem>
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="PO Date" name="poDate" value={form.poDate} onChange={handleChange} type="date" fullWidth InputLabelProps={{ shrink: true }} required />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Expected Delivery Date" name="expectedDeliveryDate" value={form.expectedDeliveryDate} onChange={handleChange} type="date" fullWidth InputLabelProps={{ shrink: true }} />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <FormControl fullWidth>
-                    <InputLabel>Order Status</InputLabel>
-                    <Select name="orderStatus" value={form.orderStatus} label="Order Status" onChange={handleChange}>
-                      {DEFAULT_STATUS.map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12}>
-                  <TextField label="Reference/Notes" name="reference" value={form.reference} onChange={handleChange} fullWidth multiline rows={2} placeholder="Optional notes for this PO" />
-                </Grid>
-
-                <Divider sx={{ my: 1.5, width: '100%' }} />
-
-                {/* ── Review & Metadata ── */}
-                {renderSectionHeader('Review & Metadata')}
-
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Created By" name="createdBy" value={form.createdBy} onChange={handleChange} fullWidth />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField label="Approved By" name="approvedBy" value={form.approvedBy} onChange={handleChange} fullWidth />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <FormControl fullWidth>
-                    <InputLabel>Purchase Type</InputLabel>
-                    <Select name="purchaseType" value={form.purchaseType} label="Purchase Type" onChange={handleChange}>
-                      {DEFAULT_PURCHASE_TYPES.map((t) => <MenuItem key={t} value={t}>{t}</MenuItem>)}
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <FormControl fullWidth>
-                    <InputLabel>Currency</InputLabel>
-                    <Select name="currency" value={form.currency} label="Currency" onChange={handleChange}>
-                      {DEFAULT_CURRENCY.map((c) => <MenuItem key={c} value={c}>{CURRENCY_LABELS[c] ? CURRENCY_LABELS[c]() : c}</MenuItem>)}
-                    </Select>
-                  </FormControl>
-                </Grid>
-
-                {/* ── Actions ── */}
-                <Grid item xs={12}>
-                  <Divider sx={{ my: 2 }} />
-                  <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2, flexDirection: { xs: 'column', sm: 'row' }, alignItems: { xs: 'stretch', sm: 'center' } }}>
-                    <Button variant="outlined" color="inherit" onClick={() => window.history.back()} sx={{ py: 1.25, width: { xs: '100%', sm: 'auto' } }}>
-                      Cancel
-                    </Button>
-                    <Button type="submit" variant="contained" color="primary" size="large" startIcon={<AddIcon />} sx={submitBtnSx}>
-                      Submit Order
-                    </Button>
+            {/* Right: order summary (stays in view on wide screens) */}
+            <Grid item xs={12} lg={4} sx={{ position: { lg: 'sticky' }, top: { lg: 88 } }}>
+              <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden' }}>
+                <Box sx={{ p: 2.5, color: '#fff', background: 'linear-gradient(135deg, #1565c0 0%, #1976d2 60%, #5e35b1 100%)' }}>
+                  <Typography variant="caption" sx={{ opacity: 0.85 }}>Order total</Typography>
+                  <Typography sx={{ fontWeight: 900, fontSize: '2rem', lineHeight: 1.15 }}>{money(totals.grandTotal)}</Typography>
+                  <Typography variant="body2" sx={{ opacity: 0.85 }}>
+                    {form.vendorName || 'No vendor selected'} · {form.items.length} item{form.items.length === 1 ? '' : 's'} · {totalPieces.toLocaleString()} pcs
+                  </Typography>
+                </Box>
+                <Box sx={{ p: 2.5 }}>
+                  {[
+                    ['Subtotal', money(totals.subtotal)],
+                    ['Tax', money(totals.taxTotal)],
+                    ['Discount', totals.discountTotal ? `− ${money(totals.discountTotal)}` : money(0)],
+                  ].map(([label, value]) => (
+                    <Box key={label} sx={{ display: 'flex', justifyContent: 'space-between', py: 0.75 }}>
+                      <Typography variant="body2" color="text.secondary">{label}</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>{value}</Typography>
+                    </Box>
+                  ))}
+                  <TextField label="Shipping charges" name="shippingCharges" type="number" value={form.shippingCharges} onChange={handleChange} fullWidth size="small" sx={{ my: 1 }}
+                    InputProps={{ startAdornment: <InputAdornment position="start">{poPrefix(form).trim()}</InputAdornment> }}
+                    inputProps={{ min: 0, step: '0.01', sx: NUMBER_INPUT_SX }} />
+                  <Divider sx={{ my: 1 }} />
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 0.5 }}>
+                    <Typography sx={{ fontWeight: 800 }}>Grand total</Typography>
+                    <Typography sx={{ fontWeight: 900 }}>{money(totals.grandTotal)}</Typography>
                   </Box>
-                </Grid>
-
-              </Grid>
-            </form>
-          </Paper>
-        </Box>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 0.5 }}>
+                    <Typography variant="body2" color="text.secondary">Paid now</Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700, color: 'success.main' }}>{money(paidSoFar)}</Typography>
+                  </Box>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 0.5 }}>
+                    <Typography variant="body2" color="text.secondary">Still to pay</Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 800, color: remaining > 0 ? 'error.main' : 'text.primary' }}>{money(remaining)}</Typography>
+                  </Box>
+                  {totals.grandTotal > 0 && (
+                    <LinearProgress variant="determinate" value={Math.min(100, (paidSoFar / totals.grandTotal) * 100)} color={paymentStatus === 'Paid' ? 'success' : 'primary'} sx={{ mt: 1, height: 6, borderRadius: 3 }} />
+                  )}
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }}>
+                    <Chip size="small" label={paymentStatus} color={statusColor} variant="outlined" />
+                    <Chip size="small" label={getPOStatus()} variant="outlined" />
+                    <Chip size="small" label={form.paymentTerms || 'No terms'} variant="outlined" />
+                  </Box>
+                  <Button type="submit" variant="contained" size="large" fullWidth startIcon={<ReceiptIcon />} sx={{ mt: 2.5, py: 1.4, fontWeight: 800, fontSize: '1rem', textTransform: 'none', borderRadius: 2.5 }}>
+                    Create purchase order
+                  </Button>
+                  <Button variant="text" color="inherit" fullWidth onClick={() => window.history.back()} sx={{ mt: 1, textTransform: 'none' }}>
+                    Cancel
+                  </Button>
+                </Box>
+              </Paper>
+            </Grid>
+          </Grid>
+        </form>
 
         {/* ── Add Product Dialog ── */}
         <AddProductDialog

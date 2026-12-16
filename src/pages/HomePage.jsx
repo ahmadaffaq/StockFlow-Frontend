@@ -217,7 +217,7 @@ const HomePage = () => {
           transition: 'background-color .2s, box-shadow .2s',
         }}
       >
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <Toolbar disableGutters sx={{ gap: 1, minHeight: { xs: 64, md: 72 } }}>
             <Box component={RouterLink} to="/" sx={{ display: 'flex', alignItems: 'center', gap: 1, textDecoration: 'none', color: 'inherit', mr: 2 }}>
               <StockFlowMark size={34} animated={false} />
@@ -271,7 +271,7 @@ const HomePage = () => {
             : `radial-gradient(900px 500px at 85% 10%, ${alpha(theme.palette.primary.main, 0.16)}, transparent 60%), radial-gradient(700px 400px at 0% 100%, ${alpha('#7c4dff', 0.10)}, transparent 60%), linear-gradient(180deg, #f7faff 0%, #ffffff 100%)`,
         }}
       >
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <Grid container spacing={{ xs: 8, md: 6 }} alignItems="center">
             <Grid item xs={12} md={6}>
               <Chip
@@ -313,7 +313,7 @@ const HomePage = () => {
 
       {/* ---------- What you can do ---------- */}
       <Box sx={{ borderTop: 1, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <Grid container>
             {[
               ['Sell', 'at the counter, on credit or in parts'],
@@ -332,7 +332,7 @@ const HomePage = () => {
 
       {/* ---------- Features ---------- */}
       <Box id="features" sx={{ ...sectionSx, scrollMarginTop: 72 }}>
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <SectionTitle eyebrow="Features" title="Everything your business needs, already connected" subtitle="A sale updates your stock, the customer’s balance and your accounts at the same time. No spreadsheets, no double entry." />
           <Grid container spacing={3}>
             {FEATURES.map((feature) => (
@@ -356,7 +356,7 @@ const HomePage = () => {
 
       {/* ---------- How it works ---------- */}
       <Box id="how-it-works" sx={{ ...sectionSx, bgcolor: softBg, scrollMarginTop: 72 }}>
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <SectionTitle eyebrow="How it works" title="Up and running in three steps" subtitle="No installation and no training course. If you can use a phone, you can use StockFlow." />
           <Grid container spacing={3}>
             {STEPS.map((step, index) => (
@@ -380,7 +380,7 @@ const HomePage = () => {
 
       {/* ---------- Who it's for ---------- */}
       <Box id="who-its-for" sx={{ ...sectionSx, scrollMarginTop: 72 }}>
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <SectionTitle eyebrow="Who it’s for" title="Made for businesses that buy, stock and sell" />
           <Grid container spacing={3}>
             {AUDIENCE.map((item) => (
@@ -400,7 +400,7 @@ const HomePage = () => {
 
       {/* ---------- Security ---------- */}
       <Box sx={{ ...sectionSx, bgcolor: softBg }}>
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <Grid container spacing={{ xs: 4, md: 8 }} alignItems="center">
             <Grid item xs={12} md={5}>
               <Typography variant="overline" sx={{ color: 'primary.main', fontWeight: 800, letterSpacing: '.12em' }}>Security</Typography>
@@ -447,7 +447,7 @@ const HomePage = () => {
 
       {/* ---------- Final call to action ---------- */}
       <Box sx={{ pb: { xs: 8, md: 12 } }}>
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <Box
             sx={{
               borderRadius: 5, px: { xs: 3, md: 8 }, py: { xs: 6, md: 8 }, textAlign: 'center', color: '#fff', position: 'relative', overflow: 'hidden',
@@ -480,7 +480,7 @@ const HomePage = () => {
 
       {/* ---------- Footer ---------- */}
       <Box component="footer" sx={{ borderTop: 1, borderColor: 'divider', py: 5, bgcolor: 'background.paper' }}>
-        <Container maxWidth="lg">
+        <Container maxWidth="xl" sx={{ px: { xs: 2, sm: 3, lg: 6 } }}>
           <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, justifyContent: 'space-between', alignItems: { xs: 'flex-start', md: 'center' }, gap: 3 }}>
             <Box>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>

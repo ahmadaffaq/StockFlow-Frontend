@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Alert, Box, Button, Container, IconButton, InputAdornment, MenuItem, Paper, Stack, TextField, Toolbar, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, IconButton, InputAdornment, LinearProgress, Link, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import PaymentsOutlinedIcon from '@mui/icons-material/PaymentsOutlined';
 import { CURRENCIES, DEFAULT_CURRENCY, saveBusinessProfileCache } from '../utils/businessProfile';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import BusinessOutlinedIcon from '@mui/icons-material/BusinessOutlined';
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
@@ -10,8 +11,7 @@ import EmailOutlinedIcon from '@mui/icons-material/EmailOutlined';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
-import Header from '../components/Header';
-import { useDarkMode } from '../context/DarkModeContext';
+import AuthLayout from '../components/AuthLayout';
 import { loginUser } from '../redux/authSlice';
 import API from '../api/api';
 
@@ -29,7 +29,6 @@ const guessCurrency = () => {
 const Signup = () => {
   const navigate = useNavigate();
   const dispatch = useDispatch();
-  const { darkMode, setDarkMode } = useDarkMode();
   const [form, setForm] = useState({ businessName: '', username: '', email: '', password: '', currency: guessCurrency() });
   const [error, setError] = useState('');
   const [businessNameWarning, setBusinessNameWarning] = useState('');
@@ -74,67 +73,80 @@ const Signup = () => {
     }
   };
 
-  const iconSx = { color: darkMode ? 'rgba(255,255,255,.55)' : '#1976d2' };
-  const fieldSx = {
-    '& .MuiOutlinedInput-root': {
-      borderRadius: '12px',
-      backgroundColor: darkMode ? 'rgba(255,255,255,.05)' : 'rgba(255,255,255,.8)',
-      '&:hover': { backgroundColor: darkMode ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.95)' },
-    },
-  };
+  const strength = (() => {
+    const value = form.password;
+    let score = 0;
+    if (value.length >= 12) score += 1;
+    if (value.length >= 16) score += 1;
+    if (/[A-Z]/.test(value) && /[a-z]/.test(value)) score += 1;
+    if (/\d/.test(value) && /[^A-Za-z0-9]/.test(value)) score += 1;
+    if (!value) return null;
+    if (value.length < 12) return { value: 20, label: 'Too short — use at least 12 characters', color: 'error' };
+    return [null, { value: 45, label: 'Okay', color: 'warning' }, { value: 70, label: 'Good', color: 'info' }, { value: 85, label: 'Strong', color: 'success' }, { value: 100, label: 'Very strong', color: 'success' }][score] || { value: 45, label: 'Okay', color: 'warning' };
+  })();
+
+  const sectionLabel = (text) => <Typography variant="overline" sx={{ color: 'text.secondary', fontWeight: 800, letterSpacing: '.08em', display: 'block', mb: -0.5 }}>{text}</Typography>;
 
   return (
-    <>
-      <Header darkMode={darkMode} setDarkMode={setDarkMode} user={null} handleLogout={() => {}} />
-      <Toolbar />
-      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 'calc(100vh - 64px)', px: 2, py: 4,
-        background: darkMode ? 'linear-gradient(135deg, #1e1e1e 0%, #2d2d2d 100%)' : 'linear-gradient(135deg, #fff 0%, #f4f7ff 100%)' }}>
-        <Container maxWidth="sm">
-          <Paper component="form" onSubmit={handleSubmit} elevation={0} sx={{ p: { xs: 3, sm: 4 }, textAlign: 'center', borderRadius: '16px',
-            backdropFilter: 'blur(10px)', backgroundColor: darkMode ? 'rgba(45,45,45,.96)' : 'rgba(255,255,255,.98)',
-            border: darkMode ? '1px solid rgba(255,255,255,.1)' : '1px solid rgba(25,118,210,.12)',
-            boxShadow: darkMode ? '0 8px 32px rgba(0,0,0,.3)' : '0 8px 32px rgba(102,126,234,.18)' }}>
-            <Stack spacing={2.25}>
-              <Box sx={{ display: 'flex', justifyContent: 'center', mb: .5 }}>
-                <Box sx={{ display: 'grid', placeItems: 'center', width: 68, height: 68, borderRadius: '50%', color: '#fff', background: 'linear-gradient(135deg, #667eea 0%, #1976d2 100%)' }}>
-                  <BusinessOutlinedIcon sx={{ fontSize: 36 }} />
-                </Box>
+    <AuthLayout
+      wide
+      title="Create your account"
+      subtitle="Start your free trial — no credit card needed. Setup takes about a minute."
+      panelTitle="Everything your business needs, already connected"
+      panelText="A sale updates your stock, the customer’s balance and your accounts at the same time."
+      footer={(
+        <Typography variant="body2" color="text.secondary">
+          Already have an account?{' '}
+          <Link component={RouterLink} to="/login" underline="hover" sx={{ fontWeight: 700 }}>Sign in</Link>
+        </Typography>
+      )}
+    >
+      <Box component="form" onSubmit={handleSubmit}>
+        <Stack spacing={2.25}>
+          {error && <Alert severity="error">{error}</Alert>}
+          {businessNameWarning && <Alert severity="warning">{businessNameWarning}</Alert>}
+          {sectionLabel('Your business')}
+          <TextField label="Business name" autoComplete="organization" autoFocus value={form.businessName} onChange={updateField('businessName')} inputProps={{ maxLength: 120 }} required fullWidth
+            helperText="Shown on your invoices and reports."
+            InputProps={{ startAdornment: <InputAdornment position="start"><BusinessOutlinedIcon color="action" /></InputAdornment> }} />
+          <TextField select label="Currency" value={form.currency} onChange={updateField('currency')} required fullWidth
+            helperText="Used for prices, invoices and reports. You can change it later."
+            InputProps={{ startAdornment: <InputAdornment position="start"><PaymentsOutlinedIcon color="action" /></InputAdornment> }}>
+            {CURRENCIES.map(currency => (
+              <MenuItem key={currency.code} value={currency.code}>{currency.code} — {currency.name}</MenuItem>
+            ))}
+          </TextField>
+          {sectionLabel('Your login')}
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2.25 }}>
+            <TextField label="Username" autoComplete="username" value={form.username} onChange={updateField('username')} inputProps={{ minLength: 3, maxLength: 80 }} required fullWidth
+              InputProps={{ startAdornment: <InputAdornment position="start"><PersonOutlineIcon color="action" /></InputAdornment> }} />
+            <TextField label="Email" type="email" autoComplete="email" value={form.email} onChange={updateField('email')} required fullWidth
+              InputProps={{ startAdornment: <InputAdornment position="start"><EmailOutlinedIcon color="action" /></InputAdornment> }} />
+          </Box>
+          <Box>
+            <TextField label="Password" type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={form.password} onChange={updateField('password')} inputProps={{ minLength: 12, maxLength: 72 }} required fullWidth
+              helperText={strength ? null : 'Use at least 12 characters.'}
+              InputProps={{
+                startAdornment: <InputAdornment position="start"><LockOutlinedIcon color="action" /></InputAdornment>,
+                endAdornment: <InputAdornment position="end"><IconButton aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(value => !value)} edge="end">{showPassword ? <VisibilityOffIcon /> : <VisibilityIcon />}</IconButton></InputAdornment>,
+              }} />
+            {strength && (
+              <Box sx={{ mt: 1 }}>
+                <LinearProgress variant="determinate" value={strength.value} color={strength.color} sx={{ height: 6, borderRadius: 3 }} />
+                <Typography variant="caption" sx={{ color: `${strength.color}.main`, fontWeight: 700 }}>{strength.label}</Typography>
               </Box>
-              <Box>
-                <Typography variant="h4" component="h1" fontWeight={700} sx={{ background: 'linear-gradient(135deg, #667eea 0%, #1976d2 100%)', backgroundClip: 'text', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-                  Create your account
-                </Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Set up your business and its administrator account.</Typography>
-              </Box>
-              {error && <Alert severity="error" sx={{ textAlign: 'left', borderRadius: '12px' }}>{error}</Alert>}
-              {businessNameWarning && <Alert severity="warning" sx={{ textAlign: 'left', borderRadius: '12px' }}>{businessNameWarning}</Alert>}
-              <TextField label="Business name" autoComplete="organization" value={form.businessName} onChange={updateField('businessName')} inputProps={{ maxLength: 120 }} required fullWidth sx={fieldSx}
-                InputProps={{ startAdornment: <InputAdornment position="start"><BusinessOutlinedIcon sx={iconSx} /></InputAdornment> }} />
-              <TextField label="Username" autoComplete="username" value={form.username} onChange={updateField('username')} inputProps={{ minLength: 3, maxLength: 80 }} required fullWidth sx={fieldSx}
-                InputProps={{ startAdornment: <InputAdornment position="start"><PersonOutlineIcon sx={iconSx} /></InputAdornment> }} />
-              <TextField label="Email" type="email" autoComplete="email" value={form.email} onChange={updateField('email')} required fullWidth sx={fieldSx}
-                InputProps={{ startAdornment: <InputAdornment position="start"><EmailOutlinedIcon sx={iconSx} /></InputAdornment> }} />
-              <TextField select label="Currency" value={form.currency} onChange={updateField('currency')} required fullWidth sx={{ ...fieldSx, textAlign: 'left' }}
-                helperText="Used for prices, invoices and reports. You can change it later in Business Profile."
-                InputProps={{ startAdornment: <InputAdornment position="start"><PaymentsOutlinedIcon sx={iconSx} /></InputAdornment> }}>
-                {CURRENCIES.map(currency => (
-                  <MenuItem key={currency.code} value={currency.code}>{currency.code} — {currency.name}</MenuItem>
-                ))}
-              </TextField>
-              <TextField label="Password" type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={form.password} onChange={updateField('password')} inputProps={{ minLength: 12, maxLength: 72 }} helperText="Use at least 12 characters." required fullWidth sx={fieldSx}
-                InputProps={{
-                  startAdornment: <InputAdornment position="start"><LockOutlinedIcon sx={iconSx} /></InputAdornment>,
-                  endAdornment: <InputAdornment position="end"><IconButton aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(value => !value)} edge="end">{showPassword ? <VisibilityOffIcon /> : <VisibilityIcon />}</IconButton></InputAdornment>,
-                }} />
-              <Button type="submit" variant="contained" fullWidth disabled={loading} sx={{ py: 1.5, borderRadius: '12px', fontSize: '1rem', fontWeight: 600, textTransform: 'none', background: 'linear-gradient(135deg, #667eea 0%, #1976d2 100%)', boxShadow: '0 4px 15px rgba(102,126,234,.35)' }}>
-                {loading ? 'Creating account…' : 'Create account'}
-              </Button>
-              <Typography variant="body2">Already have an account? <Link to="/login">Sign in</Link></Typography>
-            </Stack>
-          </Paper>
-        </Container>
+            )}
+          </Box>
+          <Button type="submit" variant="contained" size="large" fullWidth disabled={loading} sx={{ py: 1.4, fontWeight: 800, fontSize: '1rem', textTransform: 'none', borderRadius: 2.5 }}>
+            {loading ? <><CircularProgress size={20} color="inherit" sx={{ mr: 1 }} />Creating your account…</> : 'Create account'}
+          </Button>
+          <Box sx={{ p: 1.5, borderRadius: 2.5, bgcolor: 'action.hover', display: 'flex', gap: 1.25, alignItems: 'flex-start' }}>
+            <CheckCircleOutlineIcon color="success" fontSize="small" sx={{ mt: 0.2 }} />
+            <Typography variant="body2" color="text.secondary">Your free trial includes up to 2 staff accounts and 100 products, with every feature to try.</Typography>
+          </Box>
+        </Stack>
       </Box>
-    </>
+    </AuthLayout>
   );
 };
 
