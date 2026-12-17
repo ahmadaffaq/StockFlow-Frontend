@@ -5,8 +5,9 @@ import API from '../api/api';
 import { useDarkMode } from '../context/DarkModeContext';
 import { hasStaffPermission } from '../utils/staffPermissions';
 import {
-  Alert, Box, Paper, Typography, TextField, Button, MenuItem, FormControl, InputLabel, Select, Divider, List, ListItem, ListItemText, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, Autocomplete, Chip, Grid, InputAdornment, Tooltip, Checkbox, FormControlLabel, Radio, RadioGroup, useTheme, useMediaQuery, Table, TableHead, TableBody, TableRow, TableCell, Badge, Fab, Collapse, Card, CardContent, Stack, Slide, Grow
+  Alert, Box, Paper, Typography, TextField, Button, MenuItem, FormControl, InputLabel, Select, Divider, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, Autocomplete, Chip, Grid, InputAdornment, Tooltip, Checkbox, FormControlLabel, Radio, RadioGroup, useTheme, useMediaQuery, Stack
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 
 import EditIcon from '@mui/icons-material/Edit';
 import PrintIcon from '@mui/icons-material/Print';
@@ -26,10 +27,70 @@ import ShieldIcon from '@mui/icons-material/Shield';
 import Inventory2Icon from '@mui/icons-material/Inventory2';
 import PersonIcon from '@mui/icons-material/Person';
 import SaveIcon from '@mui/icons-material/Save';
+import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import { getBusinessDetails, currencyPrefix } from '../utils/businessProfile';
 import { toNumber, roundMoney, moneyEquals, toQuantity } from '../utils/money';
 import { generateInvoiceHTML, generateWarrantySlipHTML } from '../utils/invoiceUtils';
 import { getNotificationTenantId, notificationSalesChannel, notificationStorageKey } from '../utils/tenantNotifications';
+
+// Hides the browser spinner arrows on number inputs.
+const noSpinnerSx = {
+  '& input[type=number]': {
+    MozAppearance: 'textfield',
+    '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': {
+      WebkitAppearance: 'none',
+      margin: 0,
+    },
+  },
+};
+
+// Pieces in stock for a product (same rule the cart uses for its stock line).
+const productStockPieces = (p) => {
+  if (!p) return 0;
+  const ppc = Number(p.piecesPerCarton) || 0;
+  const derived = ((Number(p.cartonQuantity) || 0) * ppc) + (Number(p.losePieces) || 0);
+  return Number(p.totalPieces) || derived;
+};
+
+const IconTile = ({ icon, tone = 'primary', size = 34 }) => (
+  <Box
+    sx={(theme) => ({
+      width: size, height: size, flexShrink: 0, borderRadius: 2, display: 'grid', placeItems: 'center',
+      color: theme.palette[tone].main,
+      bgcolor: alpha(theme.palette[tone].main, theme.palette.mode === 'dark' ? 0.2 : 0.1),
+    })}
+  >
+    {icon}
+  </Box>
+);
+
+const SectionHeading = ({ icon, title, subtitle, sx }) => (
+  <Stack direction="row" spacing={1.25} alignItems="center" sx={{ mb: 1.75, minWidth: 0, ...sx }}>
+    <IconTile icon={icon} />
+    <Box sx={{ minWidth: 0 }}>
+      <Typography sx={{ fontWeight: 700, lineHeight: 1.3 }}>{title}</Typography>
+      {subtitle && <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', lineHeight: 1.35 }}>{subtitle}</Typography>}
+    </Box>
+  </Stack>
+);
+
+const SummaryRow = ({ label, value, tone, strong, muted }) => (
+  <Stack direction="row" justifyContent="space-between" alignItems="baseline" spacing={2}>
+    <Typography variant="body2" sx={{ color: strong ? 'text.primary' : 'text.secondary', fontWeight: strong ? 700 : 400 }}>{label}</Typography>
+    <Typography
+      sx={{
+        fontWeight: strong ? 800 : 600,
+        fontSize: strong ? '1.1rem' : '0.95rem',
+        fontFeatureSettings: '"tnum"',
+        textAlign: 'right',
+        wordBreak: 'break-word',
+        color: tone ? `${tone}.main` : muted ? 'text.secondary' : 'text.primary',
+      }}
+    >
+      {value}
+    </Typography>
+  </Stack>
+);
 
 const SellerSaleEntry = () => {
   const isAdmin = useSelector((state) => state.auth.role === 'admin');
@@ -50,7 +111,6 @@ const SellerSaleEntry = () => {
     (canProcessRefund || canClaimWarranty)
   );
   const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const isTablet = useMediaQuery(theme.breakpoints.between('sm', 'md'));
   const [products, setProducts] = useState([]);
   const [items, setItems] = useState([
@@ -430,6 +490,16 @@ const SellerSaleEntry = () => {
       setError('Payment amounts cannot be negative.');
       return null;
     }
+    // An Unpaid sale records no payment. If a smaller amount was typed for a
+    // non-cash method, don't drop it silently: ask for Partial Paid instead.
+    if (paymentStatus === 'Unpaid' && paymentMethod !== 'Cash') {
+      const typed = roundMoney(paidAmount);
+      if (typed > 0 && typed < netAmount && !moneyEquals(typed, netAmount)) {
+        setError(`You entered ${currencyPrefix()}${typed.toLocaleString()} as paid, but the status is Unpaid, so it would not be recorded. Choose "Partial Paid" to record this part-payment, or clear the amount.`);
+        return null;
+      }
+    }
+
     const amountReceived = roundMoney(paymentStatus === 'Partial Paid'
       ? paymentParts.reduce((sum, part) => sum + toNumber(part.amount), 0)
       : paymentStatus === 'Paid' ? toNumber(paidAmount) : 0);
@@ -927,43 +997,151 @@ const SellerSaleEntry = () => {
     }
   };
 
+  const money = (value) => `${currencyPrefix()}${(Number(value) || 0).toLocaleString()}`;
+  const filledLines = items.filter(i => i.productId).length;
+  // Display only: mirrors how saveSale() works out the amount received for the current status.
+  const summaryReceived = roundMoney(paymentStatus === 'Partial Paid'
+    ? paymentParts.reduce((sum, part) => sum + toNumber(part.amount), 0)
+    : paymentStatus === 'Paid' ? toNumber(paidAmount) : 0);
+  const summaryDue = Math.max(0, roundMoney(netAmount - Math.min(summaryReceived, netAmount)));
+  const paymentStatusColor = { Paid: 'success', 'Partial Paid': 'warning', Unpaid: 'error', Credit: 'info' }[paymentStatus] || 'default';
+  const emptyLine = { productId: '', productName: '', SKU: '', brand: '', quantity: 0, perPiecePrice: 0, discount: 0, subtotal: 0 };
+
+  const printRecentSale = (e, s) => {
+    e.stopPropagation();
+    const printContent = generateInvoiceHTML(s, products);
+    const w = window.open('', '_blank');
+    if (!w || !w.document) {
+      setError('Popup blocked. Please allow popups for this site to print the invoice.');
+      return;
+    }
+    w.document.write(printContent);
+    w.document.close();
+    setTimeout(() => w.print(), 250);
+  };
+
   return (
-    <Box sx={{ mx: 'auto', px: { md: 2 }, mb: 4 }}>
-      <Paper elevation={8} sx={{ p: 2, borderRadius: 3, background: darkMode ? 'linear-gradient(to bottom, #1e1e1e 0%, #121212 100%)' : 'linear-gradient(to bottom, #f8f9fa 0%, #ffffff 100%)' }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 3, pb: 2, borderBottom: `2px solid ${darkMode ? '#2a2a2a' : '#e0e0e0'}` }}>
+    <Box sx={{ width: '100%', px: { xs: 0.5, sm: 1, md: 2 }, py: { xs: 1, md: 2 }, mb: 4 }}>
+      {/* Header */}
+      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={2} sx={{ mb: 2.5 }}>
+        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ minWidth: 0 }}>
+          <IconTile icon={<PointOfSaleIcon />} tone="primary" size={48} />
+          <Box sx={{ minWidth: 0 }}>
+            <Typography component="h1" sx={{ fontWeight: 800, fontSize: { xs: '1.5rem', md: '1.9rem' }, lineHeight: 1.2 }}>Point of sale</Typography>
+            <Typography sx={{ color: 'text.secondary', mt: 0.25 }}>Stock updates instantly after saving. Recent sales show below.</Typography>
+          </Box>
+        </Stack>
+        <Paper
+          variant="outlined"
+          sx={{
+            display: { xs: 'flex', lg: 'none' }, alignItems: 'center', justifyContent: 'space-between', gap: 2,
+            px: 2, py: 1.25, borderRadius: 3, flexShrink: 0,
+            bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.06),
+            borderColor: alpha(theme.palette.primary.main, 0.3),
+          }}
+        >
           <Box>
-            <Typography variant="h4" color="primary" sx={{ fontWeight: 700, mb: 0.5, display: 'flex', alignItems: 'center', gap: 1 }}>
-              <PointOfSaleIcon sx={{ fontSize: 36 }} /> Point of Sale
-            </Typography>
-            <Typography variant="body2" color="text.secondary">Stock updates instantly after saving. Recent sales show below.</Typography>
+            <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', display: 'block' }}>Total amount</Typography>
+            <Typography sx={{ fontWeight: 800, fontSize: '1.4rem', color: 'primary.main', fontFeatureSettings: '"tnum"', lineHeight: 1.2 }}>{money(netAmount)}</Typography>
           </Box>
+          <Chip size="small" label={`${totalQuantity} pcs`} />
+        </Paper>
+      </Stack>
 
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-            <Box sx={{ textAlign: 'right', p: 2, bgcolor: 'primary.main', borderRadius: 2, color: 'white', background: darkMode ? 'linear-gradient(135deg, #1565c0 0%, #1976d2 100%)' : 'linear-gradient(135deg, #1976d2 0%, #42a5f5 100%)' }}>
-              <Typography variant="overline" sx={{ display: 'block', opacity: 0.9, letterSpacing: 1 }}>Total Amount</Typography>
-              <Typography variant="h4" sx={{ fontWeight: 800, fontFeatureSettings: '"tnum"' }}>{currencyPrefix()}{netAmount.toLocaleString()}</Typography>
-            </Box>
-          </Box>
-        </Box>
+      {error && (
+        <Alert severity="error" variant="outlined" onClose={() => setError('')} sx={{ mb: 2, borderRadius: 2, fontWeight: 500 }}>{error}</Alert>
+      )}
+      {success && (
+        <Alert severity="success" variant="outlined" onClose={() => setSuccess('')} sx={{ mb: 2, borderRadius: 2, fontWeight: 500 }}>{success}</Alert>
+      )}
 
-        {error && (
-          <Box sx={{ mb: 2, p: 2, bgcolor: darkMode ? '#3d2423' : '#ffebee', borderRadius: 2, borderLeft: `4px solid #d32f2f` }}>
-            <Typography color="error" sx={{ fontWeight: 500 }}>{error}</Typography>
-          </Box>
-        )}
-        {success && (
-          <Box sx={{ mb: 2, p: 2, bgcolor: darkMode ? '#1b5e20' : '#e8f5e9', borderRadius: 2, borderLeft: `4px solid #4caf50` }}>
-            <Typography color="success.main" sx={{ fontWeight: 500 }}>{success}</Typography>
-          </Box>
-        )}
+      <form onSubmit={handleSubmit}>
+        <Grid container spacing={{ xs: 1.5, md: 2 }}>
+          {/* LEFT COLUMN - customer, product search and cart */}
+          <Grid item xs={12} lg={8} sx={{ minWidth: 0 }}>
+            <Stack spacing={{ xs: 1.5, md: 2 }}>
+              {/* Customer */}
+              <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, borderRadius: 3 }}>
+                <SectionHeading icon={<PersonIcon fontSize="small" />} title="Customer" subtitle="Name and contact are needed for unpaid, credit or partial-paid sales." />
+                <Grid container spacing={1.5}>
+                  <Grid item xs={12} sm={6} md={3}>
+                    <Autocomplete
+                      freeSolo
+                      options={cashiers}
+                      value={cashierName || ''}
+                      onChange={(_, val) => setCashierName(val || '')}
+                      onInputChange={(_, val) => setCashierName(val || '')}
+                      renderInput={(params) => <TextField {...params} label="Cashier Name" fullWidth required size="small" />}
+                    />
+                  </Grid>
+                  <Grid item xs={12} sm={6} md={3}>
+                    <Autocomplete
+                      freeSolo
+                      options={customers.map(c => c.name)}
+                      value={customerName || ''}
+                      onChange={(_, val) => {
+                        const name = val || '';
+                        setCustomerName(name);
+                        if (!name) {
+                          setCustomerContact(''); setCustomerEmail('');
+                          return;
+                        }
+                        const found = customers.find(c => c.name.toLowerCase() === name.toLowerCase());
+                        if (found) {
+                          setCustomerContact(found.contact || '');
+                          setCustomerEmail(found.email || '');
+                        }
+                      }}
+                      onInputChange={(_, val, reason) => {
+                        setCustomerName(val || '');
+                        if (!val) { setCustomerContact(''); setCustomerEmail(''); return; }
+                        const found = customers.find(c => c.name.toLowerCase() === val.toLowerCase());
+                        if (found) { setCustomerContact(found.contact || ''); setCustomerEmail(found.email || ''); }
+                      }}
+                      renderInput={(params) => <TextField {...params} label="Customer Name" placeholder="Walk-in customer" fullWidth size="small" />}
+                    />
+                  </Grid>
+                  <Grid item xs={12} sm={6} md={3}>
+                    <TextField
+                      label="Customer Contact"
+                      value={customerContact ?? ''}
+                      onChange={e => setCustomerContact(e.target.value)}
+                      fullWidth
+                      size="small"
+                    />
+                  </Grid>
+                  <Grid item xs={12} sm={6} md={3}>
+                    <TextField
+                      label="Customer Email"
+                      type="email"
+                      value={customerEmail ?? ''}
+                      onChange={e => setCustomerEmail(e.target.value)}
+                      fullWidth
+                      size="small"
+                    />
+                  </Grid>
+                </Grid>
+              </Paper>
 
-        <form onSubmit={handleSubmit}>
-          <Grid container spacing={3}>
-            {/* LEFT COLUMN - Transaction Area */}
-            <Grid item xs={12} md={9}>
-              {/* Product Search Bar */}
-              <Paper elevation={0} sx={{ p: 1.5, mb: 2, display: 'flex', alignItems: 'center', gap: 1, bgcolor: darkMode ? '#2a2a2a' : '#f5f5f5', borderRadius: 2, border: `1px solid ${darkMode ? '#3a3a3a' : '#e0e0e0'}` }}>
-                <SearchIcon sx={{ color: 'text.secondary', ml: 1 }} />
+              {/* Cart */}
+              <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, borderRadius: 3 }}>
+                <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 1.5 }}>
+                  <SectionHeading
+                    icon={<ShoppingCartIcon fontSize="small" />}
+                    title="Sale items"
+                    subtitle={filledLines ? `${filledLines} product${filledLines === 1 ? '' : 's'} · ${totalQuantity} pcs` : 'Search, scan or pick products below.'}
+                    sx={{ mb: 0 }}
+                  />
+                  <Tooltip title="Clear Cart">
+                    <span>
+                      <IconButton size="small" onClick={() => setItems([{ ...emptyLine }])} disabled={items.length <= 1} sx={{ border: 1, borderColor: 'divider' }} aria-label="Clear cart">
+                        <ClearAllIcon fontSize="small" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                </Stack>
+
+                {/* Quick product search */}
                 <Autocomplete
                   options={products}
                   getOptionLabel={(option) => option?.name ? `${option.name} (${option.SKU})` : ''}
@@ -973,76 +1151,122 @@ const SellerSaleEntry = () => {
                       if (emptyIdx !== -1) {
                         handleItemChange(emptyIdx, 'productId', val._id);
                       } else {
-                        addItem();
-                        setTimeout(() => handleItemChange(items.length, 'productId', val._id), 50);
+                        // Every line already has a product: add a new line with this
+                        // product in one update (same fields as choosing it in a line).
+                        setItems(prev => [...prev, {
+                          ...emptyLine,
+                          productId: val._id,
+                          productName: val.name,
+                          brand: val.brand || '',
+                          SKU: val.SKU,
+                          perPiecePrice: Number(val.sellingPerPiece) || 0,
+                        }]);
                       }
                     }
                   }}
-                  renderInput={(params) => <TextField {...params} placeholder="Quick search — type product name or scan barcode..." variant="standard" fullWidth />}
-                  sx={{ flex: 1 }}
+                  noOptionsText={products.length ? 'No matching products' : 'No products found'}
+                  renderOption={(props, option) => {
+                    const { key, ...optionProps } = props;
+                    const stock = productStockPieces(option);
+                    const tone = stock === 0 ? 'error' : stock <= 10 ? 'warning' : 'success';
+                    return (
+                      <Box component="li" key={key || option._id} {...optionProps} sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>{option.name}</Typography>
+                          <Typography variant="caption" sx={{ color: 'text.secondary' }} noWrap>
+                            {option.SKU}{option.brand ? ` · ${option.brand}` : ''} · {money(option.sellingPerPiece)}
+                          </Typography>
+                        </Box>
+                        <Chip size="small" variant="outlined" color={tone} label={stock === 0 ? 'Out of stock' : `${stock} pcs`} sx={{ flexShrink: 0 }} />
+                      </Box>
+                    );
+                  }}
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      placeholder="Quick search — type product name or scan barcode..."
+                      fullWidth
+                      InputProps={{
+                        ...params.InputProps,
+                        startAdornment: (
+                          <>
+                            <InputAdornment position="start"><SearchIcon sx={{ color: 'text.secondary' }} /></InputAdornment>
+                            {params.InputProps.startAdornment}
+                          </>
+                        ),
+                      }}
+                    />
+                  )}
+                  sx={{ mb: 2 }}
                 />
-              </Paper>
 
-              {/* Cart Items */}
-              <Paper elevation={3} sx={{ p: 2, width: '100%', display: 'flex', flexDirection: 'column', borderRadius: 3 }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
-                  <Typography variant="h6" sx={{ color: 'primary.main', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 1 }}>
-                    <ShoppingCartIcon /> Sale Items
-                  </Typography>
-                  <Box sx={{ display: 'flex', gap: 1 }}>
-                    <Tooltip title="Clear Cart">
-                      <span>
-                        <IconButton size="small" onClick={() => setItems([{ productId: '', productName: '', SKU: '', brand: '', quantity: 0, perPiecePrice: 0, discount: 0, subtotal: 0 }])} disabled={items.length <= 1}>
-                          <ClearAllIcon fontSize="small" />
-                        </IconButton>
-                      </span>
-                    </Tooltip>
-                  </Box>
-                </Box>
-
-                {items.map((item, idx) => {
-                  const prod = item.productId ? products.find(p => p._id === item.productId) : null;
-                  const ppc = prod ? (Number(prod.piecesPerCarton) || 0) : 0;
-                  const derived = prod ? ((Number(prod.cartonQuantity) || 0) * ppc) + (Number(prod.losePieces) || 0) : 0;
-                  const totalPcs = prod ? (Number(prod.totalPieces) || derived) : 0;
-                  const qty = Number(item.quantity) || 0;
-                  const remaining = Math.max(0, totalPcs - qty);
-                  const itemSubtotal = (Number(item.perPiecePrice) * Number(item.quantity)) - Number(item.discount || 0);
-                  const rawWarranty = prod ? prod.warrantyMonths : null;
-                  const warrantyMonths = rawWarranty == null ? 0 : Number(rawWarranty);
-                  let warrantyExpiry = null;
-                  if (warrantyMonths > 0) {
-                    const d = new Date();
-                    d.setMonth(d.getMonth() + warrantyMonths);
-                    warrantyExpiry = d;
-                  }
-                  // Stock indicator color
-                  const stockColor = totalPcs === 0 ? '#d32f2f' : totalPcs <= 10 ? '#ed6c02' : '#2e7d32';
-                  return (
-                    <Card key={idx} elevation={2} sx={{ mb: 2, borderRadius: 2, border: `1px solid ${darkMode ? '#333' : '#e0e0e0'}`, bgcolor: darkMode ? '#1e1e1e' : '#ffffff', transition: 'box-shadow 0.2s', '&:hover': { boxShadow: 4 } }}>
-                      <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                            <Chip label={`#${idx + 1}`} size="small" sx={{ bgcolor: 'primary.main', color: 'white', fontWeight: 600 }} />
-                            {prod && <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: stockColor }} />}
-                            {prod && warrantyMonths > 0 && warrantyExpiry && (
-                              <Chip icon={<ShieldIcon sx={{ fontSize: 14 }} />} label={warrantyMonths >= 12 ? `${(warrantyMonths / 12).toFixed(1).replace(/\.0$/, '')}Y` : `${warrantyMonths}M`} size="small" color="success" sx={{ height: 22, fontSize: '0.7rem' }} />
-                            )}
+                <Stack spacing={1.5}>
+                  {items.map((item, idx) => {
+                    const prod = item.productId ? products.find(p => p._id === item.productId) : null;
+                    const ppc = prod ? (Number(prod.piecesPerCarton) || 0) : 0;
+                    const derived = prod ? ((Number(prod.cartonQuantity) || 0) * ppc) + (Number(prod.losePieces) || 0) : 0;
+                    const totalPcs = prod ? (Number(prod.totalPieces) || derived) : 0;
+                    const qty = Number(item.quantity) || 0;
+                    const remaining = Math.max(0, totalPcs - qty);
+                    const itemSubtotal = (Number(item.perPiecePrice) * Number(item.quantity)) - Number(item.discount || 0);
+                    const rawWarranty = prod ? prod.warrantyMonths : null;
+                    const warrantyMonths = rawWarranty == null ? 0 : Number(rawWarranty);
+                    let warrantyExpiry = null;
+                    if (warrantyMonths > 0) {
+                      const d = new Date();
+                      d.setMonth(d.getMonth() + warrantyMonths);
+                      warrantyExpiry = d;
+                    }
+                    const stockTone = totalPcs === 0 ? 'error' : totalPcs <= 10 ? 'warning' : 'success';
+                    const suggested = prod ? (Number(prod.sellingPerPiece) || 0) : 0;
+                    const priceVal = Number(item.perPiecePrice) || 0;
+                    const isBelow = prod && priceVal > 0 && suggested > 0 && priceVal < suggested;
+                    return (
+                      <Paper
+                        key={idx}
+                        variant="outlined"
+                        sx={{
+                          p: { xs: 1.25, sm: 1.5 },
+                          borderRadius: 2.5,
+                          borderLeft: 4,
+                          borderLeftColor: prod ? `${stockTone}.main` : 'divider',
+                          transition: 'border-color .2s, box-shadow .2s',
+                          '&:focus-within': { boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, 0.12)}` },
+                        }}
+                      >
+                        <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.25, minWidth: 0 }}>
+                          <Box sx={{ width: 26, height: 26, flexShrink: 0, borderRadius: 1.5, display: 'grid', placeItems: 'center', fontSize: '0.8rem', fontWeight: 800, color: 'primary.main', bgcolor: alpha(theme.palette.primary.main, 0.12) }}>
+                            {idx + 1}
                           </Box>
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                            {itemSubtotal > 0 && (
-                              <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'success.main', fontFeatureSettings: '"tnum"' }}>
-                                {currencyPrefix()}{itemSubtotal.toLocaleString()}
+                          <Box sx={{ minWidth: 0, flex: 1 }}>
+                            <Typography noWrap sx={{ fontWeight: 700, color: prod ? 'text.primary' : 'text.secondary', lineHeight: 1.3 }}>
+                              {prod ? prod.name : 'Choose a product'}
+                            </Typography>
+                            {prod && (
+                              <Typography variant="caption" noWrap component="div" sx={{ color: 'text.secondary' }}>
+                                {prod.SKU}{prod.brand ? ` · ${prod.brand}` : ''}
                               </Typography>
                             )}
-                            <IconButton size="small" color="error" onClick={() => removeItem(idx)} disabled={items.length === 1} sx={{ ml: 0.5 }}>
-                              <DeleteIcon fontSize="small" />
-                            </IconButton>
                           </Box>
-                        </Box>
+                          {prod && warrantyMonths > 0 && warrantyExpiry && (
+                            <Chip icon={<ShieldIcon sx={{ fontSize: 14 }} />} label={warrantyMonths >= 12 ? `${(warrantyMonths / 12).toFixed(1).replace(/\.0$/, '')}Y` : `${warrantyMonths}M`} size="small" color="success" variant="outlined" sx={{ height: 22, fontSize: '0.7rem', flexShrink: 0, display: { xs: 'none', sm: 'inline-flex' } }} />
+                          )}
+                          {itemSubtotal > 0 && (
+                            <Typography sx={{ fontWeight: 800, fontFeatureSettings: '"tnum"', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                              {currencyPrefix()}{itemSubtotal.toLocaleString()}
+                            </Typography>
+                          )}
+                          <Tooltip title="Remove line">
+                            <span>
+                              <IconButton size="small" color="error" onClick={() => removeItem(idx)} disabled={items.length === 1} aria-label={`Remove line ${idx + 1}`}>
+                                <DeleteIcon fontSize="small" />
+                              </IconButton>
+                            </span>
+                          </Tooltip>
+                        </Stack>
 
-                        <Grid container spacing={2}>
-                          <Grid item xs={12} sm={6} md={2}>
+                        <Box sx={{ display: 'grid', gap: 1.25, gridTemplateColumns: { xs: 'repeat(6, minmax(0, 1fr))', sm: 'repeat(24, minmax(0, 1fr))' } }}>
+                          <Box sx={{ gridColumn: { xs: 'span 3', sm: 'span 6', xl: 'span 4' } }}>
                             <Tooltip title="Enter SKU or scan barcode to auto-populate product" arrow>
                               <TextField
                                 label="SKU / Barcode"
@@ -1056,11 +1280,12 @@ const SellerSaleEntry = () => {
                                   }
                                 }}
                                 fullWidth
+                                size="small"
                               />
                             </Tooltip>
-                          </Grid>
-                          <Grid item xs={12} sm={6} md={2}>
-                            <FormControl fullWidth>
+                          </Box>
+                          <Box sx={{ gridColumn: { xs: 'span 3', sm: 'span 6', xl: 'span 3' } }}>
+                            <FormControl fullWidth size="small">
                               <InputLabel>Brand</InputLabel>
                               <Select
                                 value={item.brand || ''}
@@ -1071,18 +1296,18 @@ const SellerSaleEntry = () => {
                                 {brands.map(b => <MenuItem key={b} value={b}>{b}</MenuItem>)}
                               </Select>
                             </FormControl>
-                          </Grid>
-                          <Grid item xs={12} sm={6} md={3}>
+                          </Box>
+                          <Box sx={{ gridColumn: { xs: 'span 6', sm: 'span 12', xl: 'span 7' } }}>
                             <Autocomplete
                               options={sortedProductsByBrandFor(item.brand, products)}
                               getOptionLabel={(option) => option?.name ? `${option.name} (${option.SKU})` : ''}
                               value={products.find(p => p._id === item.productId) || null}
                               onChange={(_, val) => handleItemChange(idx, 'productId', val?._id || '')}
-                              renderInput={(params) => <TextField {...params} label="Search Product" placeholder="Type name or SKU" fullWidth />}
+                              renderInput={(params) => <TextField {...params} label="Search Product" placeholder="Type name or SKU" fullWidth size="small" />}
                               fullWidth
                             />
-                          </Grid>
-                          <Grid item xs={12} sm={6} md={2}>
+                          </Box>
+                          <Box sx={{ gridColumn: { xs: 'span 2', sm: 'span 8', xl: 'span 3' } }}>
                             <TextField
                               label="Quantity"
                               type="number"
@@ -1094,71 +1319,49 @@ const SellerSaleEntry = () => {
                                   Math.max(0, Number(e.target.value))
                                 )
                               }
-                              onWheel={(e) => e.target.blur()}   // 👈 stops scroll from changing value
+                              onWheel={(e) => e.target.blur()}
                               fullWidth
                               required
-                              sx={{
-                                '& input[type=number]': {
-                                  MozAppearance: 'textfield',
-                                  '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': {
-                                    WebkitAppearance: 'none',
-                                    margin: 0,
-                                  },
-                                },
-                              }}
+                              size="small"
+                              sx={noSpinnerSx}
                             />
-
-                          </Grid>
-                          <Grid item xs={12} sm={6} md={2}>
-                            {(() => {
-                              const suggested = prod ? (Number(prod.sellingPerPiece) || 0) : 0;
-                              const priceVal = Number(item.perPiecePrice) || 0;
-                              const isBelow = prod && priceVal > 0 && suggested > 0 && priceVal < suggested;
-                              return (
-                                <TextField
-                                  label="Price per Piece"
-                                  type="number"
-                                  value={item.perPiecePrice || ''}
-                                  onChange={e =>
-                                    handleItemChange(idx, 'perPiecePrice', e.target.value)
-                                  }
-                                  onWheel={(e) => e.target.blur()}   // 👈 key line
-                                  fullWidth
-                                  required
-                                  error={isBelow}
-                                  helperText={
-                                    isBelow ? `Below suggested selling price ${currencyPrefix()}${suggested}` : ''
-                                  }
-                                  InputProps={{
-                                    inputProps: {
-                                      onWheel: (e) => e.target.blur(), // 👈 safest place in MUI
-                                      min: 0,
-                                    },
-                                    endAdornment: isBelow ? (
-                                      <InputAdornment position="end">
-                                        <Tooltip
-                                          title={`Below suggested selling price ${currencyPrefix()}${suggested}`}
-                                          arrow
-                                        >
-                                          <WarningAmberIcon color="error" />
-                                        </Tooltip>
-                                      </InputAdornment>
-                                    ) : null,
-                                  }}
-                                  sx={{
-                                    '& input[type=number]': {
-                                      MozAppearance: 'textfield',
-                                      '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': {
-                                        WebkitAppearance: 'none',
-                                        margin: 0,
-                                      },
-                                    },
-                                  }}
-                                />
-                              );
-                            })()}
-                          </Grid>
-                          <Grid item xs={12} sm={6} md={1}>
+                          </Box>
+                          <Box sx={{ gridColumn: { xs: 'span 2', sm: 'span 8', xl: 'span 4' } }}>
+                            <TextField
+                              label="Price per Piece"
+                              type="number"
+                              value={item.perPiecePrice || ''}
+                              onChange={e =>
+                                handleItemChange(idx, 'perPiecePrice', e.target.value)
+                              }
+                              onWheel={(e) => e.target.blur()}
+                              fullWidth
+                              required
+                              size="small"
+                              error={isBelow}
+                              helperText={
+                                isBelow ? `Below suggested selling price ${currencyPrefix()}${suggested}` : ''
+                              }
+                              InputProps={{
+                                inputProps: {
+                                  onWheel: (e) => e.target.blur(),
+                                  min: 0,
+                                },
+                                endAdornment: isBelow ? (
+                                  <InputAdornment position="end">
+                                    <Tooltip
+                                      title={`Below suggested selling price ${currencyPrefix()}${suggested}`}
+                                      arrow
+                                    >
+                                      <WarningAmberIcon color="error" fontSize="small" />
+                                    </Tooltip>
+                                  </InputAdornment>
+                                ) : null,
+                              }}
+                              sx={noSpinnerSx}
+                            />
+                          </Box>
+                          <Box sx={{ gridColumn: { xs: 'span 2', sm: 'span 8', xl: 'span 3' } }}>
                             <TextField
                               label="Discount"
                               type="number"
@@ -1171,448 +1374,364 @@ const SellerSaleEntry = () => {
                                 )
                               }
                               fullWidth
-                              InputProps={{
-                                inputProps: {
-                                  onWheel: (e) => e.target.blur(), // 👈 stops scroll changing value
-                                  min: 0,
-                                },
-                              }}
-                              sx={{
-                                '& input[type=number]': {
-                                  MozAppearance: 'textfield',
-                                  '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': {
-                                    WebkitAppearance: 'none',
-                                    margin: 0,
-                                  },
-                                },
-                              }}
-                            />
-
-                          </Grid>
-                          {prod && (
-                            <Grid item xs={12} >
-                              <Box sx={{ p: 1, mt: 0.5, bgcolor: darkMode ? '#1a3a52' : '#e3f2fd', borderRadius: 1, borderLeft: `3px solid ${stockColor}` }}>
-                                <Typography variant="body2" sx={{ fontWeight: 500, color: 'text.primary', display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                                  <Inventory2Icon sx={{ fontSize: 14 }} /> Stock: {totalPcs} pcs (Cartons: {ppc > 0 ? Math.floor(totalPcs / ppc) : 0}, Loose: {ppc > 0 ? (totalPcs % ppc) : totalPcs})
-                                  {qty > 0 && ` → After Sale: ${remaining} pcs`}
-                                </Typography>
-                                {warrantyMonths > 0 && warrantyExpiry && (
-                                  <Typography variant="body2" sx={{ mt: 0.5, color: 'success.main', display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                                    <ShieldIcon sx={{ fontSize: 14 }} /> Warranty: {warrantyMonths >= 12 ? `${(warrantyMonths / 12).toFixed(1).replace(/\.0$/, '')} Year(s)` : `${warrantyMonths} Month(s)`} (until {warrantyExpiry.toLocaleDateString()})
-                                  </Typography>
-                                )}
-                              </Box>
-                            </Grid>
-                          )}
-                        </Grid>
-                      </CardContent>
-                    </Card>
-                  );
-                })}
-                <Button
-                  variant="outlined"
-                  onClick={addItem}
-                  startIcon={<AddIcon />}
-                  sx={{ mt: 1, width: '100%', py: 1.5, borderRadius: 2, borderStyle: 'dashed' }}
-                  color="primary"
-                >
-                  Add Product
-                </Button>
-              </Paper>
-            </Grid>
-
-            {/* RIGHT COLUMN - Summary & Payment */}
-            <Grid item xs={12} md={3}>
-              <Box sx={{ position: { md: 'sticky' }, top: { md: 80 }, display: 'flex', flexDirection: 'column', gap: 2 }}>
-
-                {/* Cart Summary Card */}
-                <Paper elevation={3} sx={{ p: 2.5, borderRadius: 3, background: darkMode ? 'linear-gradient(135deg, #1e1e1e 0%, #2a2a2a 100%)' : 'linear-gradient(135deg, #f8f9fa 0%, #ffffff 100%)' }}>
-                  <Typography variant="h6" sx={{ mb: 2, color: 'primary.main', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 1 }}>
-                    <PointOfSaleIcon /> Cart Summary
-                  </Typography>
-                  <Stack spacing={1.5}>
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <Typography variant="body2" color="text.secondary">Total Items</Typography>
-                      <Typography variant="body1" sx={{ fontWeight: 600, fontFeatureSettings: '"tnum"' }}>{totalQuantity}</Typography>
-                    </Box>
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <Typography variant="body2" color="text.secondary">Subtotal</Typography>
-                      <Typography variant="body1" sx={{ fontWeight: 600, fontFeatureSettings: '"tnum"' }}>{currencyPrefix()}{totalAmount.toLocaleString()}</Typography>
-                    </Box>
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <Typography variant="body2" color="text.secondary">Total Discount</Typography>
-                      <Typography variant="body1" sx={{ fontWeight: 600, color: 'warning.main', fontFeatureSettings: '"tnum"' }}>{currencyPrefix()}{(discountTotal + Number(discountAmount || 0)).toLocaleString()}</Typography>
-                    </Box>
-                    <Divider />
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', p: 1.5, bgcolor: darkMode ? '#1b5e20' : '#e8f5e9', borderRadius: 2 }}>
-                      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>Net Amount</Typography>
-                      <Typography variant="h5" sx={{ fontWeight: 800, color: 'success.main', fontFeatureSettings: '"tnum"' }}>{currencyPrefix()}{netAmount.toLocaleString()}</Typography>
-                    </Box>
-                  </Stack>
-                </Paper>
-
-                {/* Customer Info Card */}
-                <Paper elevation={3} sx={{ p: 2.5, borderRadius: 3, background: darkMode ? 'linear-gradient(135deg, #1e1e1e 0%, #2a2a2a 100%)' : 'linear-gradient(135deg, #f8f9fa 0%, #ffffff 100%)' }}>
-                  <Typography variant="h6" sx={{ mb: 2, color: 'primary.main', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 1 }}>
-                    <PersonIcon /> Customer Information
-                  </Typography>
-                  <Grid container spacing={2}>
-                    <Grid item xs={12} sm={6}>
-                      <Autocomplete
-                        freeSolo
-                        options={cashiers}
-                        value={cashierName || ''}
-                        onChange={(_, val) => setCashierName(val || '')}
-                        onInputChange={(_, val) => setCashierName(val || '')}
-                        renderInput={(params) => <TextField {...params} label="Cashier Name" fullWidth required size="small" />}
-                      />
-                    </Grid>
-                    <Grid item xs={12} sm={6}>
-                      <Autocomplete
-                        freeSolo
-                        options={customers.map(c => c.name)}
-                        value={customerName || ''}
-                        onChange={(_, val) => {
-                          const name = val || '';
-                          setCustomerName(name);
-                          if (!name) {
-                            setCustomerContact(''); setCustomerEmail('');
-                            return;
-                          }
-                          const found = customers.find(c => c.name.toLowerCase() === name.toLowerCase());
-                          if (found) {
-                            setCustomerContact(found.contact || '');
-                            setCustomerEmail(found.email || '');
-                          }
-                        }}
-                        onInputChange={(_, val, reason) => {
-                          setCustomerName(val || '');
-                          if (!val) { setCustomerContact(''); setCustomerEmail(''); return; }
-                          const found = customers.find(c => c.name.toLowerCase() === val.toLowerCase());
-                          if (found) { setCustomerContact(found.contact || ''); setCustomerEmail(found.email || ''); }
-                        }}
-                        renderInput={(params) => <TextField {...params} label="Customer Name" fullWidth size="small" />}
-                      />
-                    </Grid>
-                    <Grid item xs={12} sm={6}>
-                      <TextField
-                        label="Customer Contact"
-                        value={customerContact ?? ''}
-                        onChange={e => setCustomerContact(e.target.value)}
-                        fullWidth
-                        size="small"
-                      />
-                    </Grid>
-                    <Grid item xs={12} sm={6}>
-                      <TextField
-                        label="Customer Email"
-                        type="email"
-                        value={customerEmail ?? ''}
-                        onChange={e => setCustomerEmail(e.target.value)}
-                        fullWidth
-                        size="small"
-                      />
-                    </Grid>
-                  </Grid>
-                </Paper>
-
-                {/* Payment Card */}
-                <Paper elevation={3} sx={{ p: 2.5, borderRadius: 3, background: darkMode ? 'linear-gradient(135deg, #1e1e1e 0%, #2a2a2a 100%)' : 'linear-gradient(135deg, #f8f9fa 0%, #ffffff 100%)' }}>
-                  <Typography variant="h6" sx={{ mb: 2, color: 'primary.main', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 1 }}>
-                    <PaymentsIcon /> Payment
-                  </Typography>
-                  <Grid container spacing={2}>
-                    <Grid item xs={12} sm={6}>
-                      <FormControl fullWidth size="small">
-                        <InputLabel>Payment Method</InputLabel>
-                        <Select
-                          value={paymentMethod}
-                          onChange={e => setPaymentMethod(e.target.value)}
-                          label="Payment Method"
-                        >
-                          <MenuItem value="Cash">Cash</MenuItem>
-                          <MenuItem value="Jazzcash">Jazzcash</MenuItem>
-                          <MenuItem value="Bank transfer">Bank transfer</MenuItem>
-                          <MenuItem value="Easypaisa">Easypaisa</MenuItem>
-                          <MenuItem value="Cheque">Cheque</MenuItem>
-                        </Select>
-                      </FormControl>
-                    </Grid>
-                    <Grid item xs={12} sm={6}>
-                      <FormControl fullWidth size="small">
-                        <InputLabel>Payment Status</InputLabel>
-                        <Select
-                          value={paymentStatus}
-                          onChange={e => {
-                            const nextStatus = e.target.value;
-                            setPaymentStatus(nextStatus);
-                            if (nextStatus === 'Credit' || nextStatus === 'Unpaid') {
-                              setPaidAmount(0);
-                              setPaymentParts([]);
-                            } else if (nextStatus === 'Partial Paid') {
-                              setPaidAmount(0);
-                              setPaymentParts([{ amount: '', date: new Date().toISOString().split('T')[0] }]);
-                            }
-                          }}
-                          label="Payment Status"
-                        >
-                          <MenuItem value="Paid">Paid</MenuItem>
-                          <MenuItem value="Credit">Credit</MenuItem>
-                          <MenuItem value="Partial Paid">Partial Paid</MenuItem>
-                          <MenuItem value="Unpaid">Unpaid</MenuItem>
-                        </Select>
-                      </FormControl>
-                    </Grid>
-
-                    {paymentStatus === 'Partial Paid' ? (
-                      <>
-                        {paymentParts.map((part, idx) => (
-                          <React.Fragment key={idx}>
-                            <Grid item xs={12} sm={6}>
-                              <TextField
-                                label={`Payment ${idx + 1} Amount`}
-                                type="number"
-                                value={part.amount || ''}
-                                onChange={(e) => {
-                                  const copy = [...paymentParts];
-                                  copy[idx] = { ...copy[idx], amount: Number(e.target.value) < 0 ? '' : e.target.value };
-                                  setPaymentParts(copy);
-                                }}
-                                fullWidth
-                                size="small"
-                                InputProps={{
-                                  inputProps: {
-                                    onWheel: (e) => e.target.blur(),
-                                    min: 0,
-                                  },
-                                }}
-                                sx={{
-                                  '& input[type=number]': {
-                                    MozAppearance: 'textfield',
-                                    '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': {
-                                      WebkitAppearance: 'none',
-                                      margin: 0,
-                                    },
-                                  },
-                                }}
-                              />
-                            </Grid>
-                            <Grid item xs={12} sm={6}>
-                              <TextField
-                                label={`Payment ${idx + 1} Date`}
-                                type="date"
-                                value={part.date}
-                                onChange={(e) => {
-                                  const copy = [...paymentParts];
-                                  copy[idx] = { ...copy[idx], date: e.target.value };
-                                  setPaymentParts(copy);
-                                }}
-                                fullWidth
-                                size="small"
-                                InputLabelProps={{ shrink: true }}
-                              />
-                            </Grid>
-                            <Grid item xs={12} sm={12} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                              {paymentParts.length > 1 && (
-                                <Tooltip title="Remove Payment">
-                                  <IconButton
-                                    color="error"
-                                    size="small"
-                                    onClick={() => setPaymentParts(paymentParts.filter((_, i) => i !== idx))}
-                                  >
-                                    <RemoveIcon />
-                                  </IconButton>
-                                </Tooltip>
-                              )}
-                              {idx === paymentParts.length - 1 && (
-                                <Tooltip title="Add Another Payment">
-                                  <IconButton
-                                    type="button"
-                                    color="primary"
-                                    size="small"
-                                    onClick={() => setPaymentParts([...paymentParts, { amount: '', date: new Date().toISOString().split('T')[0] }])}
-                                  >
-                                    <AddIcon />
-                                  </IconButton>
-                                </Tooltip>
-                              )}
-                            </Grid>
-                          </React.Fragment>
-                        ))}
-                        <Grid item xs={6}>
-                          <TextField
-                            label="Total Received"
-                            value={`${currencyPrefix()}${(paymentParts.reduce((s, p) => s + (Number(p.amount) || 0), 0)).toLocaleString()}`}
-                            InputProps={{ readOnly: true }}
-                            fullWidth
-                            size="small"
-                          />
-                        </Grid>
-                        <Grid item xs={6}>
-                          <TextField
-                            label="Remaining Payment"
-                            value={`${currencyPrefix()}${(Math.max(0, roundMoney(netAmount - paymentParts.reduce((s, p) => s + (Number(p.amount) || 0), 0)))).toLocaleString()}`}
-                            InputProps={{ readOnly: true }}
-                            fullWidth
-                            size="small"
-                          />
-                        </Grid>
-                      </>
-                    ) : paymentStatus === 'Credit' ? (
-                      <Grid item xs={12} sm={6}>
-                        <TextField
-                          label="Due Date"
-                          type="date"
-                          value={dueDate}
-                          onChange={e => setDueDate(e.target.value)}
-                          fullWidth
-                          size="small"
-                          InputLabelProps={{ shrink: true }}
-                        />
-                      </Grid>
-                    ) : (
-                      <Grid item xs={12} sm={6}>
-                        {(() => {
-                          const paid = Number(paidAmount || 0);
-                          const total = Number(netAmount || 0);
-                          const showInsufficient = paymentMethod === 'Cash' && paid > 0 && paid < total;
-                          const helper = showInsufficient ? `Remaining: ${currencyPrefix()}${(total - paid).toFixed(2)}` : '';
-                          return (
-                            <TextField
-                              label={paymentMethod === 'Cash' ? 'Cash Amount' : 'Paid Amount'}
-                              type="number"
-                              value={paidAmount || ''}
-                              onChange={(e) => setPaidAmount(e.target.value)}
-                              fullWidth
                               size="small"
-                              required
-                              error={showInsufficient}
-                              helperText={helper}
                               InputProps={{
                                 inputProps: {
                                   onWheel: (e) => e.target.blur(),
                                   min: 0,
                                 },
                               }}
-                              sx={{
-                                '& input[type=number]': {
-                                  MozAppearance: 'textfield',
-                                  '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': {
-                                    WebkitAppearance: 'none',
-                                    margin: 0,
-                                  },
-                                },
-                              }}
-                            />
-                          );
-                        })()}
-                      </Grid>
-                    )}
-                    <Grid item xs={12} sm={6}>
-                      <TextField
-                        label="Discount Amount"
-                        type="number"
-                        value={discountAmount || ''}
-                        onChange={(e) => setDiscountAmount(Number(e.target.value) < 0 ? '' : e.target.value)}
-                        fullWidth
-                        size="small"
-                        InputProps={{
-                          startAdornment: <InputAdornment position="start"><LocalOfferIcon sx={{ fontSize: 16 }} /></InputAdornment>,
-                          inputProps: {
-                            onWheel: (e) => e.target.blur(),
-                            min: 0,
-                          },
-                        }}
-                        sx={{
-                          '& input[type=number]': {
-                            MozAppearance: 'textfield',
-                            '&::-webkit-outer-spin-button, &::-webkit-inner-spin-button': {
-                              WebkitAppearance: 'none',
-                              margin: 0,
-                            },
-                          },
-                        }}
-                      />
-                    </Grid>
-                    <Grid item xs={12} sm={6}>
-                      <TextField
-                        label="Change"
-                        value={changeAmount.toLocaleString()}
-                        InputProps={{ readOnly: true, startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment> }}
-                        fullWidth
-                        size="small"
-                        sx={{
-                          '& .MuiInputBase-root': {
-                            bgcolor: changeAmount > 0 ? (darkMode ? '#4a3728' : '#fff3e0') : (darkMode ? '#2a2a2a' : '#f5f5f5'),
-                          }
-                        }}
-                      />
-                    </Grid>
-
-                    {paymentMethod !== 'Cash' && (
-                      <Grid item xs={12}>
-                        <Button
-                          variant="outlined"
-                          component="label"
-                          fullWidth
-                          startIcon={<CloudUploadIcon />}
-                          size="small"
-                          sx={{ height: '40px', borderRadius: 2 }}
-                        >
-                          {paymentProofFile ? 'Change Payment Proof' : 'Upload Payment Proof'}
-                          <input
-                            type="file"
-                            accept="image/*,.pdf,.doc,.docx"
-                            hidden
-                            onChange={e => {
-                              const file = e.target.files[0];
-                              if (file) {
-                                setPaymentProofFile(file);
-                                if (file.type.startsWith('image/')) {
-                                  const reader = new FileReader();
-                                  reader.onloadend = () => {
-                                    setPaymentProofUrl(reader.result);
-                                  };
-                                  reader.readAsDataURL(file);
-                                } else {
-                                  setPaymentProofUrl('');
-                                }
-                              }
-                            }}
-                          />
-                        </Button>
-                        {paymentProofFile && (
-                          <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: 'block' }}>
-                            Selected: {paymentProofFile.name}
-                          </Typography>
-                        )}
-                        {paymentProofUrl && paymentProofFile && paymentProofFile.type.startsWith('image/') && (
-                          <Box sx={{ mt: 1, p: 1, border: `1px solid ${darkMode ? '#3a3a3a' : '#e0e0e0'}`, borderRadius: 1 }}>
-                            <img
-                              src={paymentProofUrl}
-                              alt="Payment Proof Preview"
-                              style={{ maxWidth: '100%', maxHeight: 100, borderRadius: 4 }}
+                              sx={noSpinnerSx}
                             />
                           </Box>
-                        )}
-                      </Grid>
-                    )}
-                  </Grid>
-                </Paper>
+                        </Box>
 
-                {/* Action Buttons */}
-                <Box sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', sm: 'row' } }}>
-                  <Button
-                    onClick={handleSaveAndPrint}
-                    variant="outlined"
-                    color="secondary"
-                    size="large"
-                    disabled={submitting || !canCreateSale}
-                    startIcon={<PrintIcon />}
-                    sx={{ flex: 1, py: 1.5, borderRadius: 2, fontWeight: 600 }}
+                        {prod && (
+                          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mt: 1.25 }}>
+                            <Typography variant="body2" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, color: 'text.secondary', minWidth: 0 }}>
+                              <Inventory2Icon sx={{ fontSize: 16, color: `${stockTone}.main` }} />
+                              Stock: <Box component="span" sx={{ fontWeight: 700, color: 'text.primary' }}>{totalPcs} pcs</Box>
+                              (Cartons: {ppc > 0 ? Math.floor(totalPcs / ppc) : 0}, Loose: {ppc > 0 ? (totalPcs % ppc) : totalPcs})
+                            </Typography>
+                            {qty > 0 && (
+                              <Chip size="small" variant="outlined" color={remaining === 0 ? 'warning' : 'default'} label={`After Sale: ${remaining} pcs`} sx={{ height: 22 }} />
+                            )}
+                            {warrantyMonths > 0 && warrantyExpiry && (
+                              <Typography variant="body2" sx={{ color: 'success.main', display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                <ShieldIcon sx={{ fontSize: 16 }} /> Warranty: {warrantyMonths >= 12 ? `${(warrantyMonths / 12).toFixed(1).replace(/\.0$/, '')} Year(s)` : `${warrantyMonths} Month(s)`} (until {warrantyExpiry.toLocaleDateString()})
+                              </Typography>
+                            )}
+                          </Stack>
+                        )}
+                      </Paper>
+                    );
+                  })}
+                </Stack>
+
+                <Button
+                  variant="outlined"
+                  onClick={addItem}
+                  startIcon={<AddIcon />}
+                  sx={{ mt: 1.5, width: '100%', py: 1.25, borderRadius: 2.5, borderStyle: 'dashed', '&:hover': { borderStyle: 'dashed' } }}
+                  color="primary"
+                >
+                  Add Product
+                </Button>
+              </Paper>
+            </Stack>
+          </Grid>
+
+          {/* RIGHT COLUMN - order summary and payment */}
+          <Grid item xs={12} lg={4} sx={{ minWidth: 0 }}>
+            <Paper
+              variant="outlined"
+              sx={{
+                borderRadius: 3,
+                overflow: 'hidden',
+                position: { lg: 'sticky' },
+                top: { lg: 80 },
+                maxHeight: { lg: 'calc(100vh - 210px)' },
+                minHeight: { lg: 420 },
+                overflowY: { lg: 'auto' },
+              }}
+            >
+              {/* Amount payable */}
+              <Box sx={{ p: { xs: 1.75, sm: 2.25 }, bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.06), borderBottom: 1, borderColor: 'divider' }}>
+                <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase' }}>Net amount</Typography>
+                    <Typography sx={{ fontWeight: 800, fontSize: { xs: '1.75rem', sm: '2.1rem' }, lineHeight: 1.15, color: 'primary.main', fontFeatureSettings: '"tnum"', wordBreak: 'break-word' }}>
+                      {money(netAmount)}
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                      {totalQuantity} pcs · {filledLines} line{filledLines === 1 ? '' : 's'}
+                    </Typography>
+                  </Box>
+                  <Chip size="small" color={paymentStatusColor} label={paymentStatus} sx={{ fontWeight: 700 }} />
+                </Stack>
+              </Box>
+
+              {/* Totals */}
+              <Box sx={{ p: { xs: 1.75, sm: 2.25 } }}>
+                <SectionHeading icon={<PointOfSaleIcon fontSize="small" />} title="Order summary" />
+                <Stack spacing={0.75}>
+                  <SummaryRow label="Total Items" value={totalQuantity} />
+                  <SummaryRow label="Subtotal" value={money(totalAmount)} />
+                  <SummaryRow label="Item discounts" value={money(discountTotal)} muted />
+                  <Box sx={{ pt: 0.75 }}>
+                    <TextField
+                      label="Discount Amount"
+                      helperText="Discount on the whole invoice"
+                      type="number"
+                      value={discountAmount || ''}
+                      onChange={(e) => setDiscountAmount(Number(e.target.value) < 0 ? '' : e.target.value)}
+                      fullWidth
+                      size="small"
+                      InputProps={{
+                        startAdornment: <InputAdornment position="start"><LocalOfferIcon sx={{ fontSize: 16 }} /></InputAdornment>,
+                        inputProps: {
+                          onWheel: (e) => e.target.blur(),
+                          min: 0,
+                        },
+                      }}
+                      sx={noSpinnerSx}
+                    />
+                  </Box>
+                  <SummaryRow label="Total Discount" value={`${currencyPrefix()}${(discountTotal + Number(discountAmount || 0)).toLocaleString()}`} tone="warning" />
+                  <Divider sx={{ my: 0.5 }} />
+                  <SummaryRow label="Net Amount" value={money(netAmount)} strong />
+                </Stack>
+              </Box>
+
+              <Divider />
+
+              {/* Payment */}
+              <Box sx={{ p: { xs: 1.75, sm: 2.25 } }}>
+                <SectionHeading icon={<PaymentsIcon fontSize="small" />} title="Payment" />
+                <Grid container spacing={1.5}>
+                  <Grid item xs={12} sm={6} lg={6}>
+                    <FormControl fullWidth size="small">
+                      <InputLabel>Payment Method</InputLabel>
+                      <Select
+                        value={paymentMethod}
+                        onChange={e => setPaymentMethod(e.target.value)}
+                        label="Payment Method"
+                      >
+                        <MenuItem value="Cash">Cash</MenuItem>
+                        <MenuItem value="Jazzcash">Jazzcash</MenuItem>
+                        <MenuItem value="Bank transfer">Bank transfer</MenuItem>
+                        <MenuItem value="Easypaisa">Easypaisa</MenuItem>
+                        <MenuItem value="Cheque">Cheque</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </Grid>
+                  <Grid item xs={12} sm={6} lg={6}>
+                    <FormControl fullWidth size="small">
+                      <InputLabel>Payment Status</InputLabel>
+                      <Select
+                        value={paymentStatus}
+                        onChange={e => {
+                          const nextStatus = e.target.value;
+                          setPaymentStatus(nextStatus);
+                          if (nextStatus === 'Credit' || nextStatus === 'Unpaid') {
+                            setPaidAmount(0);
+                            setPaymentParts([]);
+                          } else if (nextStatus === 'Partial Paid') {
+                            setPaidAmount(0);
+                            setPaymentParts([{ amount: '', date: new Date().toISOString().split('T')[0] }]);
+                          }
+                        }}
+                        label="Payment Status"
+                      >
+                        <MenuItem value="Paid">Paid</MenuItem>
+                        <MenuItem value="Credit">Credit</MenuItem>
+                        <MenuItem value="Partial Paid">Partial Paid</MenuItem>
+                        <MenuItem value="Unpaid">Unpaid</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </Grid>
+
+                  {paymentStatus === 'Partial Paid' ? (
+                    <>
+                      {paymentParts.map((part, idx) => (
+                        <Grid item xs={12} key={idx}>
+                          <Stack direction="row" spacing={1} alignItems="flex-start">
+                            <TextField
+                              label={`Payment ${idx + 1} Amount`}
+                              type="number"
+                              value={part.amount || ''}
+                              onChange={(e) => {
+                                const copy = [...paymentParts];
+                                copy[idx] = { ...copy[idx], amount: Number(e.target.value) < 0 ? '' : e.target.value };
+                                setPaymentParts(copy);
+                              }}
+                              fullWidth
+                              size="small"
+                              InputProps={{
+                                inputProps: {
+                                  onWheel: (e) => e.target.blur(),
+                                  min: 0,
+                                },
+                              }}
+                              sx={noSpinnerSx}
+                            />
+                            <TextField
+                              label={`Payment ${idx + 1} Date`}
+                              type="date"
+                              value={part.date}
+                              onChange={(e) => {
+                                const copy = [...paymentParts];
+                                copy[idx] = { ...copy[idx], date: e.target.value };
+                                setPaymentParts(copy);
+                              }}
+                              fullWidth
+                              size="small"
+                              InputLabelProps={{ shrink: true }}
+                            />
+                            {paymentParts.length > 1 && (
+                              <Tooltip title="Remove Payment">
+                                <IconButton
+                                  color="error"
+                                  size="small"
+                                  onClick={() => setPaymentParts(paymentParts.filter((_, i) => i !== idx))}
+                                  sx={{ mt: 0.5 }}
+                                  aria-label={`Remove payment ${idx + 1}`}
+                                >
+                                  <RemoveIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                            )}
+                          </Stack>
+                          {idx === paymentParts.length - 1 && (
+                            <Button
+                              type="button"
+                              size="small"
+                              startIcon={<AddIcon />}
+                              onClick={() => setPaymentParts([...paymentParts, { amount: '', date: new Date().toISOString().split('T')[0] }])}
+                              sx={{ mt: 0.75 }}
+                            >
+                              Add Another Payment
+                            </Button>
+                          )}
+                        </Grid>
+                      ))}
+                      <Grid item xs={12}>
+                        <Stack spacing={0.75} sx={{ p: 1.25, borderRadius: 2, bgcolor: alpha(theme.palette.warning.main, theme.palette.mode === 'dark' ? 0.14 : 0.08) }}>
+                          <SummaryRow label="Total Received" value={`${currencyPrefix()}${(paymentParts.reduce((s, p) => s + (Number(p.amount) || 0), 0)).toLocaleString()}`} />
+                          <SummaryRow label="Remaining Payment" value={`${currencyPrefix()}${(Math.max(0, roundMoney(netAmount - paymentParts.reduce((s, p) => s + (Number(p.amount) || 0), 0)))).toLocaleString()}`} tone="warning" strong />
+                        </Stack>
+                      </Grid>
+                    </>
+                  ) : paymentStatus === 'Credit' ? (
+                    <Grid item xs={12}>
+                      <TextField
+                        label="Due Date"
+                        type="date"
+                        value={dueDate}
+                        onChange={e => setDueDate(e.target.value)}
+                        fullWidth
+                        size="small"
+                        InputLabelProps={{ shrink: true }}
+                      />
+                    </Grid>
+                  ) : (
+                    <Grid item xs={12}>
+                      {(() => {
+                        const paid = Number(paidAmount || 0);
+                        const total = Number(netAmount || 0);
+                        const showInsufficient = paid > 0 && paid < total;
+                        const helper = !showInsufficient ? ''
+                          : paymentMethod === 'Cash'
+                            ? `Remaining: ${currencyPrefix()}${(total - paid).toFixed(2)}`
+                            : `Less than the total (${currencyPrefix()}${(total - paid).toFixed(2)} remaining). Choose "Partial Paid" to record a part-payment.`;
+                        return (
+                          <TextField
+                            label={paymentMethod === 'Cash' ? 'Cash Amount' : 'Paid Amount'}
+                            type="number"
+                            value={paidAmount || ''}
+                            onChange={(e) => setPaidAmount(e.target.value)}
+                            fullWidth
+                            required={paymentStatus === 'Paid'}
+                            error={showInsufficient}
+                            helperText={helper}
+                            InputProps={{
+                              startAdornment: <InputAdornment position="start">{currencyPrefix().trim()}</InputAdornment>,
+                              inputProps: {
+                                onWheel: (e) => e.target.blur(),
+                                min: 0,
+                              },
+                            }}
+                            sx={{ ...noSpinnerSx, '& input': { fontWeight: 700, fontSize: '1.1rem' } }}
+                          />
+                        );
+                      })()}
+                    </Grid>
+                  )}
+
+                  {paymentMethod !== 'Cash' && (
+                    <Grid item xs={12}>
+                      <Button
+                        variant="outlined"
+                        component="label"
+                        fullWidth
+                        startIcon={<CloudUploadIcon />}
+                        size="small"
+                        sx={{ height: 40, borderRadius: 2, borderStyle: 'dashed', '&:hover': { borderStyle: 'dashed' } }}
+                      >
+                        {paymentProofFile ? 'Change Payment Proof' : 'Upload Payment Proof'}
+                        <input
+                          type="file"
+                          accept="image/*,.pdf,.doc,.docx"
+                          hidden
+                          onChange={e => {
+                            const file = e.target.files[0];
+                            if (file) {
+                              setPaymentProofFile(file);
+                              if (file.type.startsWith('image/')) {
+                                const reader = new FileReader();
+                                reader.onloadend = () => {
+                                  setPaymentProofUrl(reader.result);
+                                };
+                                reader.readAsDataURL(file);
+                              } else {
+                                setPaymentProofUrl('');
+                              }
+                            }
+                          }}
+                        />
+                      </Button>
+                      {paymentProofFile && (
+                        <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: 'block', wordBreak: 'break-all' }}>
+                          Selected: {paymentProofFile.name}
+                        </Typography>
+                      )}
+                      {paymentProofUrl && paymentProofFile && paymentProofFile.type.startsWith('image/') && (
+                        <Box sx={{ mt: 1, p: 1, border: 1, borderColor: 'divider', borderRadius: 2 }}>
+                          <img
+                            src={paymentProofUrl}
+                            alt="Payment Proof Preview"
+                            style={{ maxWidth: '100%', maxHeight: 100, borderRadius: 4 }}
+                          />
+                        </Box>
+                      )}
+                    </Grid>
+                  )}
+                </Grid>
+
+                <Stack spacing={0.75} sx={{ mt: 2 }}>
+                  <SummaryRow label="Received" value={money(Math.min(summaryReceived, netAmount))} tone="success" />
+                  <SummaryRow label="Balance due" value={money(summaryDue)} tone={summaryDue > 0 ? 'error' : undefined} />
+                  <Stack
+                    direction="row"
+                    justifyContent="space-between"
+                    alignItems="center"
+                    sx={{
+                      px: 1.25, py: 1, borderRadius: 2,
+                      bgcolor: changeAmount > 0 ? alpha(theme.palette.warning.main, theme.palette.mode === 'dark' ? 0.18 : 0.1) : 'action.hover',
+                    }}
                   >
-                    {submitting ? 'Saving...' : 'Save & Print'}
-                  </Button>
+                    <Typography variant="body2" sx={{ fontWeight: 700 }}>Change</Typography>
+                    <Typography sx={{ fontWeight: 800, fontFeatureSettings: '"tnum"', color: changeAmount > 0 ? 'warning.main' : 'text.primary' }}>
+                      {currencyPrefix()}{changeAmount.toLocaleString()}
+                    </Typography>
+                  </Stack>
+                </Stack>
+              </Box>
+
+              {/* Actions (stay visible at the bottom of the sticky summary on large screens) */}
+              <Box
+                sx={{
+                  p: { xs: 1.75, sm: 2.25 },
+                  pt: { xs: 0, lg: 1.5 },
+                  position: { lg: 'sticky' },
+                  bottom: { lg: 0 },
+                  zIndex: 1,
+                  bgcolor: 'background.paper',
+                  borderTop: { lg: 1 },
+                  borderColor: { lg: 'divider' },
+                }}
+              >
+                <Stack spacing={1}>
                   <Button
                     type="submit"
                     variant="contained"
@@ -1620,215 +1739,211 @@ const SellerSaleEntry = () => {
                     size="large"
                     disabled={submitting}
                     startIcon={<SaveIcon />}
-                    sx={{ flex: 1, py: 1.5, borderRadius: 2, fontWeight: 600 }}
+                    fullWidth
+                    sx={{ py: 1.5, borderRadius: 2.5, fontWeight: 700, fontSize: '1rem' }}
                   >
                     {submitting ? 'Saving...' : canCreateSale ? 'Save Sale' : 'Sale creation not permitted'}
                   </Button>
-                </Box>
+                  <Button
+                    onClick={handleSaveAndPrint}
+                    variant="outlined"
+                    color="secondary"
+                    size="large"
+                    disabled={submitting || !canCreateSale}
+                    startIcon={<PrintIcon />}
+                    fullWidth
+                    sx={{ py: 1.1, borderRadius: 2.5, fontWeight: 600 }}
+                  >
+                    {submitting ? 'Saving...' : 'Save & Print'}
+                  </Button>
+                </Stack>
               </Box>
-            </Grid>
+            </Paper>
           </Grid>
-        </form>
-        <Divider sx={{ my: 4 }} />
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700, mb: 3, color: 'primary.main' }}>Recent Sales</Typography>
-          <Paper elevation={2} sx={{ p: 2, bgcolor: darkMode ? '#1e1e1e' : '#f8f9fa' }}>
-            <List>
-              {recentSales.map(s => (
-                <ListItem
-                  key={s._id}
-                  sx={{
-                    px: 2,
-                    py: 1.5,
-                    mb: 1,
-                    bgcolor: darkMode ? '#2a2a2a' : '#ffffff',
-                    borderRadius: 1,
-                    border: `1px solid ${darkMode ? '#3a3a3a' : '#e0e0e0'}`,
-                    '&:hover': {
-                      bgcolor: darkMode ? '#3a3a3a' : '#f5f5f5',
-                      boxShadow: 2
-                    }
-                  }}
-                  secondaryAction={!isMobile ? (
-                    <Box sx={{ display: 'flex', gap: 1 }}>
-                      <IconButton edge="end" aria-label="print" size="small" color="primary" onClick={(e) => {
-                        e.stopPropagation();
-                        const printContent = generateInvoiceHTML(s, products);
-                        const w = window.open('', '_blank');
-                        if (!w || !w.document) {
-                          setError('Popup blocked. Please allow popups for this site to print the invoice.');
-                          return;
-                        }
-                        w.document.write(printContent);
-                        w.document.close();
-                        setTimeout(() => w.print(), 250);
-                      }}>
-                        <PrintIcon fontSize="small" />
-                      </IconButton>
-                      {canOpenSaleActions(s) && <IconButton edge="end" aria-label="edit" size="small" color="primary" onClick={(e) => { e.stopPropagation(); e.currentTarget.blur(); openEdit(s); }}><EditIcon fontSize="small" /></IconButton>}
-                      {/* Resend Email */}
-                      <IconButton edge="end" aria-label="resend-email" size="small" color="primary" onClick={(e) => { e.stopPropagation(); handleResendEmail(s); }}>
-                        <EmailIcon fontSize="small" />
-                      </IconButton>
-                    </Box>
-                  ) : null}>
+        </Grid>
+      </form>
 
-                  <ListItemText
-                    disableTypography
-                    primary={
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                        <Typography
-                          variant="subtitle1"
-                          sx={{
-                            cursor: 'pointer',
-                            fontWeight: 600,
-                            color: 'primary.main',
-                            '&:hover': { textDecoration: 'underline' }
-                          }}
-                          onClick={() => { window.location.href = `/seller/sales-report?highlight=${encodeURIComponent(s._id)}`; }}
-                        >
-                          {new Date(s.createdAt).toLocaleString()}
-                        </Typography>
-                        <Typography variant="subtitle1" sx={{ fontWeight: 600, color: 'success.main' }}>
-                          {currencyPrefix()}{s.netAmount?.toLocaleString()}
-                        </Typography>
-                        {Array.isArray(s.warrantyClaims) && s.warrantyClaims.length > 0 && (() => {
-                          const perProduct = new Map();
-                          let firstClaimDate = null;
-                          (s.warrantyClaims || []).forEach(wc => {
-                            const claimDate = wc.createdAt ? new Date(wc.createdAt) : null;
-                            (wc.items || []).forEach(ci => {
-                              const key = String(ci.productName || ci.SKU || ci.productId || '');
-                              const prev = perProduct.get(key) || { qty: 0, firstDate: null };
-                              const qty = Number(ci.quantity) || 0;
-                              prev.qty += qty;
-                              if (claimDate && (!prev.firstDate || claimDate < prev.firstDate)) {
-                                prev.firstDate = claimDate;
-                              }
-                              perProduct.set(key, prev);
-                              if (claimDate && (!firstClaimDate || claimDate < firstClaimDate)) {
-                                firstClaimDate = claimDate;
-                              }
-                            });
-                          });
-                          let totalQty = 0;
-                          perProduct.forEach(v => { totalQty += v.qty; });
-                          const tooltipContent = (
-                            <Box sx={{ p: 0.5 }}>
-                              <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                                Warranty claims on this invoice
-                              </Typography>
-                              {firstClaimDate && (
-                                <Typography variant="caption" display="block">
-                                  First claim: {firstClaimDate.toLocaleString()}
-                                </Typography>
-                              )}
-                              {Array.from(perProduct.entries()).map(([name, info]) => (
-                                <Typography key={name} variant="caption" display="block">
-                                  {name}: {info.qty} pcs
-                                  {info.firstDate
-                                    ? ` (first: ${info.firstDate.toLocaleString()})`
-                                    : ''}
-                                </Typography>
-                              ))}
-                              <Typography variant="caption" sx={{ mt: 0.5, fontWeight: 600 }} display="block">
-                                Total claimed: {totalQty} pcs
-                              </Typography>
-                            </Box>
-                          );
-                          return (
-                            <Tooltip title={tooltipContent} arrow>
-                              <Chip
-                                label="Warranty Claimed"
-                                size="small"
-                                color="warning"
-                                sx={{ height: 22 }}
-                              />
-                            </Tooltip>
-                          );
-                        })()}
-                        {/* Check if sale has refunds or warranty claims */}
-                        {(() => {
-                          const hasRefunds = (s.refunds || []).length > 0;
-                          const hasWarrantyClaims = (s.warrantyClaims || []).length > 0;
-                          const isEdited = s.edited || hasRefunds || hasWarrantyClaims;
-                          if (!isEdited) return null;
-                          const editedAt = s.editedAt || s.updatedAt;
-                          const tooltipText = s.edited && editedAt
-                            ? `Sale edited on ${new Date(editedAt).toLocaleString()}`
-                            : s.edited ? 'This sale has been edited' : 'Refund or warranty activity exists for this sale';
-                          return (
-                            <Tooltip title={tooltipText}>
-                              <Chip label="Edited" size="small" color="primary" sx={{ height: 22 }} />
-                            </Tooltip>
-                          );
-                        })()}
-                        {/* Email status indicator */}
-                        {s.emailStatus === 'sent' && (
-                          <Chip label="✉ Sent" size="small" sx={{ height: 22, bgcolor: darkMode ? '#388e3c' : '#4caf50', color: 'white' }} />
-                        )}
-                        {s.emailStatus === 'failed' && (
-                          <Chip label="✉ Failed" size="small" sx={{ height: 22, bgcolor: darkMode ? '#d32f2f' : '#f44336', color: 'white' }} />
-                        )}
-                        {s.emailStatus === 'pending' && (
-                          <Chip label="⧐ Email Pending" size="small" sx={{ height: 22, bgcolor: darkMode ? '#616161' : '#9e9e9e', color: 'white' }} />
-                        )}
-                      </Box>
-                    }
-                    secondary={
-                      <Box sx={{ mt: 0.5 }}>
-                        <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
-                          Customer: {s.customerName || 'Walk-in customer'}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary">
-                          {s.items.map(i => {
-                          const origQty = Number(i.quantity) || 0;
-                          let refunded = 0;
-                          (s.refunds || []).forEach(r => {
-                            (r.items || []).forEach(it => {
-                              if (String(it.productId) === String(i.productId)) {
-                                refunded += Number(it.quantity) || 0;
-                              }
-                            });
-                          });
-                          const remaining = origQty - refunded;
-                          return `${i.productName} x${remaining}${refunded ? ` (-${refunded} ref)` : ''}`;
-                          }).join(', ')}
-                        </Typography>
-                      </Box>
-                    }
-                  />
-                  {isMobile && (
-                    <Box sx={{ display: 'flex', gap: 1, mt: 1, justifyContent: 'flex-end' }}>
-                      <IconButton aria-label="print" size="small" color="primary" onClick={(e) => {
-                        e.stopPropagation();
-                        const printContent = generateInvoiceHTML(s, products);
-                        const w = window.open('', '_blank');
-                        if (!w || !w.document) {
-                          setError('Popup blocked. Please allow popups for this site to print the invoice.');
-                          return;
-                        }
-                        w.document.write(printContent);
-                        w.document.close();
-                        setTimeout(() => w.print(), 250);
-                      }}>
-                        <PrintIcon fontSize="small" />
-                      </IconButton>
-                      {canOpenSaleActions(s) && <IconButton aria-label="edit" size="small" color="primary" onClick={(e) => { e.stopPropagation(); e.currentTarget.blur(); openEdit(s); }}><EditIcon fontSize="small" /></IconButton>}
-                      <IconButton aria-label="resend-email" size="small" color="primary" onClick={(e) => { e.stopPropagation(); handleResendEmail(s); }}>
-                        <EmailIcon fontSize="small" />
-                      </IconButton>
-                    </Box>
-                  )}
-                </ListItem>
-              ))}
-              {recentSales.length === 0 && (
-                <Box sx={{ p: 3, textAlign: 'center' }}>
-                  <Typography variant="body2" color="text.secondary">No recent sales.</Typography>
+      {/* Recent sales */}
+      <Paper variant="outlined" sx={{ mt: { xs: 2.5, md: 3 }, borderRadius: 3, overflow: 'hidden' }}>
+        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: { xs: 1.5, sm: 2 }, py: 1.5, borderBottom: 1, borderColor: 'divider' }}>
+          <SectionHeading icon={<ReceiptLongIcon fontSize="small" />} title="Recent Sales" subtitle="Your latest invoices. Click a date to open it in the sales report." sx={{ mb: 0 }} />
+          <Chip size="small" label={recentSales.length} />
+        </Stack>
+        {recentSales.length === 0 ? (
+          <Box sx={{ p: 4, textAlign: 'center' }}>
+            <ReceiptLongIcon sx={{ fontSize: 40, color: 'text.disabled' }} />
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>No recent sales.</Typography>
+          </Box>
+        ) : (
+          <Box>
+            {recentSales.map((s, sIdx) => (
+              <Stack
+                key={s._id}
+                direction={{ xs: 'column', sm: 'row' }}
+                spacing={{ xs: 1, sm: 2 }}
+                alignItems={{ sm: 'center' }}
+                sx={{
+                  px: { xs: 1.5, sm: 2 },
+                  py: 1.5,
+                  borderTop: sIdx === 0 ? 0 : 1,
+                  borderColor: 'divider',
+                  transition: 'background-color .15s',
+                  '&:hover': { bgcolor: 'action.hover' },
+                }}
+              >
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                    <Typography
+                      variant="subtitle2"
+                      sx={{
+                        cursor: 'pointer',
+                        fontWeight: 700,
+                        color: 'primary.main',
+                        '&:hover': { textDecoration: 'underline' }
+                      }}
+                      onClick={() => { window.location.href = `/seller/sales-report?highlight=${encodeURIComponent(s._id)}`; }}
+                    >
+                      {new Date(s.createdAt).toLocaleString()}
+                    </Typography>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 800, color: 'success.main', fontFeatureSettings: '"tnum"' }}>
+                      {currencyPrefix()}{s.netAmount?.toLocaleString()}
+                    </Typography>
+                    {s.paymentStatus && (
+                      <Chip
+                        label={s.paymentStatus}
+                        size="small"
+                        variant="outlined"
+                        color={{ Paid: 'success', 'Partial Paid': 'warning', Unpaid: 'error', Credit: 'info' }[s.paymentStatus] || 'default'}
+                        sx={{ height: 22 }}
+                      />
+                    )}
+                    {Array.isArray(s.warrantyClaims) && s.warrantyClaims.length > 0 && (() => {
+                      const perProduct = new Map();
+                      let firstClaimDate = null;
+                      (s.warrantyClaims || []).forEach(wc => {
+                        const claimDate = wc.createdAt ? new Date(wc.createdAt) : null;
+                        (wc.items || []).forEach(ci => {
+                          const key = String(ci.productName || ci.SKU || ci.productId || '');
+                          const prev = perProduct.get(key) || { qty: 0, firstDate: null };
+                          const qty = Number(ci.quantity) || 0;
+                          prev.qty += qty;
+                          if (claimDate && (!prev.firstDate || claimDate < prev.firstDate)) {
+                            prev.firstDate = claimDate;
+                          }
+                          perProduct.set(key, prev);
+                          if (claimDate && (!firstClaimDate || claimDate < firstClaimDate)) {
+                            firstClaimDate = claimDate;
+                          }
+                        });
+                      });
+                      let totalQty = 0;
+                      perProduct.forEach(v => { totalQty += v.qty; });
+                      const tooltipContent = (
+                        <Box sx={{ p: 0.5 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                            Warranty claims on this invoice
+                          </Typography>
+                          {firstClaimDate && (
+                            <Typography variant="caption" display="block">
+                              First claim: {firstClaimDate.toLocaleString()}
+                            </Typography>
+                          )}
+                          {Array.from(perProduct.entries()).map(([name, info]) => (
+                            <Typography key={name} variant="caption" display="block">
+                              {name}: {info.qty} pcs
+                              {info.firstDate
+                                ? ` (first: ${info.firstDate.toLocaleString()})`
+                                : ''}
+                            </Typography>
+                          ))}
+                          <Typography variant="caption" sx={{ mt: 0.5, fontWeight: 600 }} display="block">
+                            Total claimed: {totalQty} pcs
+                          </Typography>
+                        </Box>
+                      );
+                      return (
+                        <Tooltip title={tooltipContent} arrow>
+                          <Chip
+                            label="Warranty Claimed"
+                            size="small"
+                            color="warning"
+                            sx={{ height: 22 }}
+                          />
+                        </Tooltip>
+                      );
+                    })()}
+                    {/* Check if sale has refunds or warranty claims */}
+                    {(() => {
+                      const hasRefunds = (s.refunds || []).length > 0;
+                      const hasWarrantyClaims = (s.warrantyClaims || []).length > 0;
+                      const isEdited = s.edited || hasRefunds || hasWarrantyClaims;
+                      if (!isEdited) return null;
+                      const editedAt = s.editedAt || s.updatedAt;
+                      const tooltipText = s.edited && editedAt
+                        ? `Sale edited on ${new Date(editedAt).toLocaleString()}`
+                        : s.edited ? 'This sale has been edited' : 'Refund or warranty activity exists for this sale';
+                      return (
+                        <Tooltip title={tooltipText}>
+                          <Chip label="Edited" size="small" color="primary" variant="outlined" sx={{ height: 22 }} />
+                        </Tooltip>
+                      );
+                    })()}
+                    {/* Email status indicator */}
+                    {s.emailStatus === 'sent' && (
+                      <Chip label="✉ Sent" size="small" color="success" sx={{ height: 22 }} />
+                    )}
+                    {s.emailStatus === 'failed' && (
+                      <Chip label="✉ Failed" size="small" color="error" sx={{ height: 22 }} />
+                    )}
+                    {s.emailStatus === 'pending' && (
+                      <Chip label="⧐ Email Pending" size="small" sx={{ height: 22 }} />
+                    )}
+                  </Box>
+                  <Typography variant="body2" sx={{ fontWeight: 600, mt: 0.5 }}>
+                    {s.customerName || 'Walk-in customer'}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ wordBreak: 'break-word' }}>
+                    {s.items.map(i => {
+                      const origQty = Number(i.quantity) || 0;
+                      let refunded = 0;
+                      (s.refunds || []).forEach(r => {
+                        (r.items || []).forEach(it => {
+                          if (String(it.productId) === String(i.productId)) {
+                            refunded += Number(it.quantity) || 0;
+                          }
+                        });
+                      });
+                      const remaining = origQty - refunded;
+                      return `${i.productName} x${remaining}${refunded ? ` (-${refunded} ref)` : ''}`;
+                    }).join(', ')}
+                  </Typography>
                 </Box>
-              )}
-            </List>
-          </Paper>
+                <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0, alignSelf: { xs: 'flex-end', sm: 'center' } }}>
+                  <Tooltip title="Print invoice">
+                    <IconButton aria-label="print" size="small" color="primary" onClick={(e) => printRecentSale(e, s)} sx={{ border: 1, borderColor: 'divider' }}>
+                      <PrintIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  {canOpenSaleActions(s) && (
+                    <Tooltip title="Edit sale">
+                      <IconButton aria-label="edit" size="small" color="primary" onClick={(e) => { e.stopPropagation(); e.currentTarget.blur(); openEdit(s); }} sx={{ border: 1, borderColor: 'divider' }}>
+                        <EditIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                  <Tooltip title="Resend email">
+                    <IconButton aria-label="resend-email" size="small" color="primary" onClick={(e) => { e.stopPropagation(); handleResendEmail(s); }} sx={{ border: 1, borderColor: 'divider' }}>
+                      <EmailIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                </Stack>
+              </Stack>
+            ))}
+          </Box>
+        )}
+      </Paper>
+
+        <Box>
           <Dialog open={!!editSale} onClose={() => setEditSale(null)} maxWidth="xl" fullWidth>
             <DialogTitle sx={{ bgcolor: 'primary.main', color: 'white', display: 'flex', alignItems: 'center' }}>
               <Typography variant="h5" component="div" sx={{ flexGrow: 1 }}>Edit Sale</Typography>
@@ -3073,7 +3188,6 @@ const SellerSaleEntry = () => {
             </DialogActions>
           </Dialog>
         </Box>
-      </Paper>
     </Box>
   );
 };

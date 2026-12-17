@@ -50,6 +50,11 @@ const stockStateOf = (p) => {
 const STOCK_LABEL = { ok: 'In stock', low: 'Low stock', out: 'Out of stock' };
 const STOCK_COLOR = { ok: 'success', low: 'warning', out: 'error' };
 
+const EDITABLE_PRODUCT_FIELDS = [
+  'name', 'SKU', 'category', 'subCategory', 'brand', 'color', 'vendor', 'image', 'warehouseAddress',
+  'cartonQuantity', 'piecesPerCarton', 'losePieces', 'costPerPiece', 'sellingPerPiece',
+  'warrantyMonths', 'warrantyClaimedPieces',
+];
 const NUMERIC_PRODUCT_FIELDS = ['cartonQuantity', 'piecesPerCarton', 'losePieces', 'costPerPiece', 'sellingPerPiece', 'warrantyMonths', 'warrantyClaimedPieces'];
 
 const warrantyLabel = (months) => {
@@ -231,7 +236,22 @@ const AdminProductList = () => {
       // The API derives available stock from carton quantity, loose pieces, and
       // warranty claimed pieces. Preserve the entered quantities and let it
       // recalculate; adjusting totalPieces here would reduce stock twice.
-      const payload = { ...form };
+      // Send only the fields this dialog edits. Ids, tenant, status and the
+      // stock/profit totals are owned by the server and recalculated there.
+      const payload = {};
+      for (const field of EDITABLE_PRODUCT_FIELDS) {
+        if (form[field] !== undefined) payload[field] = form[field];
+      }
+      for (const field of ['name', 'SKU', 'category']) {
+        payload[field] = String(payload[field] ?? '').trim();
+      }
+      const missing = [['name', 'Product name'], ['SKU', 'SKU / Barcode'], ['category', 'Category']]
+        .filter(([field]) => !payload[field])
+        .map(([, label]) => label);
+      if (missing.length) {
+        setError(`Please fill in: ${missing.join(', ')}.`);
+        return;
+      }
       for (const field of NUMERIC_PRODUCT_FIELDS) {
         const raw = payload[field];
         if (raw === undefined) continue;
@@ -252,8 +272,12 @@ const AdminProductList = () => {
       setError('');
       setImageFile(null);
       dispatch(fetchProducts('all'));
-    } catch {
-      setError('Failed to update product');
+    } catch (err) {
+      const data = err?.response?.data || {};
+      const reason = data.error || data.message;
+      setError(reason && reason !== 'Failed to update product'
+        ? `Could not save: ${reason.replace(/^Product validation failed:\s*/, '')}`
+        : 'Failed to update product. Please try again.');
     }
   };
 
