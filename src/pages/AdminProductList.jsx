@@ -272,12 +272,17 @@ const AdminProductList = () => {
       setError('');
       setImageFile(null);
       dispatch(fetchProducts('all'));
+<<<<<<< HEAD
     } catch (err) {
       const data = err?.response?.data || {};
       const reason = data.error || data.message;
       setError(reason && reason !== 'Failed to update product'
         ? `Could not save: ${reason.replace(/^Product validation failed:\s*/, '')}`
         : 'Failed to update product. Please try again.');
+=======
+    } catch {
+      setError('Failed to update product');
+>>>>>>> 7bf7f5b5f66f2a08141d211caa05b6d375456240
     }
   };
 
