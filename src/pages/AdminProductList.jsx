@@ -22,6 +22,12 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import FilterAltOffIcon from '@mui/icons-material/FilterAltOff';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import AddPhotoAlternateOutlinedIcon from '@mui/icons-material/AddPhotoAlternateOutlined';
+import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
+import GridViewOutlinedIcon from '@mui/icons-material/GridViewOutlined';
+import CollectionsOutlinedIcon from '@mui/icons-material/CollectionsOutlined';
+import ViewListOutlinedIcon from '@mui/icons-material/ViewListOutlined';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import API from '../api/api';
 import { formatMoney } from '../utils/businessProfile';
 
@@ -80,6 +86,23 @@ const ProductThumb = ({ product, size = 44 }) => (
   </Avatar>
 );
 
+// Ways to look at the product list. The choice is remembered on this device.
+const VIEW_MODES = [
+  { value: 'table', label: 'Table', icon: <TableRowsOutlinedIcon fontSize="small" />, wideOnly: true },
+  { value: 'cards', label: 'Cards', icon: <GridViewOutlinedIcon fontSize="small" /> },
+  { value: 'gallery', label: 'Gallery', icon: <CollectionsOutlinedIcon fontSize="small" /> },
+  { value: 'list', label: 'Compact list', icon: <ViewListOutlinedIcon fontSize="small" /> },
+];
+const VIEW_MODE_KEY = 'stockflow:product-view-mode';
+const readViewMode = () => {
+  try {
+    const saved = window.localStorage.getItem(VIEW_MODE_KEY);
+    return VIEW_MODES.some(m => m.value === saved) ? saved : 'table';
+  } catch {
+    return 'table';
+  }
+};
+
 const AdminProductList = () => {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('lg'));
@@ -107,6 +130,14 @@ const AdminProductList = () => {
   const [productView, setProductView] = useState('active');
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(25);
+  const [viewMode, setViewMode] = useState(readViewMode);
+  // The table needs a wide screen; on smaller screens it shows as cards.
+  const effectiveView = viewMode === 'table' && isMobile ? 'cards' : viewMode;
+  const changeViewMode = (_event, next) => {
+    if (!next) return;
+    setViewMode(next);
+    try { window.localStorage.setItem(VIEW_MODE_KEY, next); } catch { /* storage unavailable */ }
+  };
 
   const allCategories = useMemo(() => Array.from(new Set(items.map(p => p.category).filter(Boolean))).sort(), [items]);
   const allBrands = useMemo(() => Array.from(new Set(items.map(p => p.brand).filter(Boolean))).sort(), [items]);
@@ -407,6 +438,86 @@ const AdminProductList = () => {
     </Box>
   );
 
+  const openProduct = product => {
+    if (productView !== 'trashed') navigate(`/admin/product/${product._id}`);
+  };
+
+  // Gallery: big photos first, for shops that recognise products by sight.
+  const galleryView = (
+    <Grid container spacing={1.5}>
+      {pageItems.map(product => {
+        const f = figuresOf(product);
+        return (
+          <Grid item xs={6} sm={4} md={3} lg={2.4} xl={2} key={product._id}>
+            <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden', height: '100%', display: 'flex', flexDirection: 'column', transition: 'box-shadow .15s, border-color .15s', '&:hover': { borderColor: 'primary.main', boxShadow: 3 } }}>
+              <Box
+                onClick={() => openProduct(product)}
+                sx={{ position: 'relative', aspectRatio: '1 / 1', bgcolor: 'action.hover', cursor: productView !== 'trashed' ? 'pointer' : 'default', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              >
+                {product.image
+                  ? <Box component="img" src={product.image} alt={product.name} loading="lazy" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  : <Inventory2OutlinedIcon sx={{ fontSize: 48, color: 'text.disabled' }} />}
+                <Chip
+                  size="small"
+                  label={f.stockState === 'out' ? 'Out' : `${formatNum(f.totalPieces)} pcs`}
+                  color={STOCK_COLOR[f.stockState]}
+                  sx={{ position: 'absolute', top: 8, left: 8, fontWeight: 800, boxShadow: 1 }}
+                />
+              </Box>
+              <Box sx={{ p: 1.5, pb: 0.5, minWidth: 0 }}>
+                <Typography variant="body2" sx={{ fontWeight: 800, lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', minHeight: '2.6em' }} title={product.name}>
+                  {product.name}
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }} noWrap>{product.SKU}</Typography>
+                <Typography sx={{ fontWeight: 800, color: 'primary.main', mt: 0.5 }}>{formatMoney(f.price)}</Typography>
+              </Box>
+              <Box sx={{ mt: 'auto', px: 0.5, pb: 0.5 }}>{actionsFor(product, f)}</Box>
+            </Paper>
+          </Grid>
+        );
+      })}
+      {!pageItems.length && <Grid item xs={12}><Paper variant="outlined" sx={{ borderRadius: 3 }}>{emptyState}</Paper></Grid>}
+    </Grid>
+  );
+
+  // Compact list: one short line per product, to scan many products quickly.
+  const compactListView = (
+    <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden' }}>
+      {pageItems.map((product, index) => {
+        const f = figuresOf(product);
+        return (
+          <Stack
+            key={product._id}
+            direction="row"
+            alignItems="center"
+            spacing={1.5}
+            sx={{ px: { xs: 1.25, sm: 2 }, py: 0.75, borderTop: index ? 1 : 0, borderColor: 'divider', '&:hover': { bgcolor: 'action.hover' } }}
+          >
+            <ProductThumb product={product} size={32} />
+            <Box sx={{ minWidth: 0, flexGrow: 1, cursor: productView !== 'trashed' ? 'pointer' : 'default' }} onClick={() => openProduct(product)}>
+              <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap title={product.name}>{product.name}</Typography>
+              <Typography variant="caption" sx={{ color: 'text.secondary', display: { xs: 'block', md: 'none' } }} noWrap>
+                {product.SKU} · {formatMoney(f.price)}
+              </Typography>
+            </Box>
+            <Typography variant="caption" sx={{ color: 'text.secondary', width: 140, display: { xs: 'none', md: 'block' } }} noWrap>{product.SKU}</Typography>
+            <Typography variant="caption" sx={{ color: 'text.secondary', width: 140, display: { xs: 'none', lg: 'block' } }} noWrap>{product.category || '—'}</Typography>
+            <Typography variant="body2" sx={{ width: 110, textAlign: 'right', fontWeight: 700, display: { xs: 'none', md: 'block' } }}>{formatMoney(f.price)}</Typography>
+            <Chip
+              size="small"
+              label={f.stockState === 'out' ? 'Out' : `${formatNum(f.totalPieces)} pcs`}
+              color={STOCK_COLOR[f.stockState]}
+              variant={f.stockState === 'ok' ? 'outlined' : 'filled'}
+              sx={{ fontWeight: 700, minWidth: 64 }}
+            />
+            <Box sx={{ flexShrink: 0 }}>{actionsFor(product, f)}</Box>
+          </Stack>
+        );
+      })}
+      {!pageItems.length && emptyState}
+    </Paper>
+  );
+
   return (
     <Fade in timeout={300}>
       <Box sx={{ width: '100%', px: { xs: 0.5, sm: 1, md: 2 }, py: { xs: 1, md: 2 } }}>
@@ -450,11 +561,36 @@ const AdminProductList = () => {
 
         {/* Tabs and filters */}
         <Paper variant="outlined" sx={{ borderRadius: 3, mb: 2, overflow: 'hidden' }}>
-          <Tabs value={productView} onChange={(_event, value) => setProductView(value)} variant="scrollable" allowScrollButtonsMobile sx={{ px: 1, borderBottom: 1, borderColor: 'divider' }}>
-            <Tab value="active" label={`Products (${countByStatus.active})`} />
-            <Tab value="draft" label={`Drafts (${countByStatus.draft})`} />
-            <Tab value="trashed" label={`Trash (${countByStatus.trashed})`} />
-          </Tabs>
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            alignItems={{ xs: 'stretch', sm: 'center' }}
+            justifyContent="space-between"
+            sx={{ px: 1, borderBottom: 1, borderColor: 'divider', gap: { xs: 0.5, sm: 1 }, pb: { xs: 1, sm: 0 } }}
+          >
+            <Tabs value={productView} onChange={(_event, value) => setProductView(value)} variant="scrollable" allowScrollButtonsMobile sx={{ minWidth: 0 }}>
+              <Tab value="active" label={`Products (${countByStatus.active})`} />
+              <Tab value="draft" label={`Drafts (${countByStatus.draft})`} />
+              <Tab value="trashed" label={`Trash (${countByStatus.trashed})`} />
+            </Tabs>
+            <Stack direction="row" alignItems="center" spacing={1} sx={{ px: { xs: 1, sm: 0.5 }, flexShrink: 0 }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, display: { xs: 'none', md: 'block' } }}>View</Typography>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={effectiveView}
+                onChange={changeViewMode}
+                aria-label="Choose how products are shown"
+                sx={{ '& .MuiToggleButton-root': { px: { xs: 1.25, md: 1.5 }, py: 0.6, gap: 0.75, textTransform: 'none', fontWeight: 700 } }}
+              >
+                {VIEW_MODES.filter(m => !(m.wideOnly && isMobile)).map(m => (
+                  <ToggleButton key={m.value} value={m.value} aria-label={m.label}>
+                    <Tooltip title={m.label}><Box component="span" sx={{ display: 'inline-flex' }}>{m.icon}</Box></Tooltip>
+                    <Box component="span" sx={{ display: { xs: 'none', xl: 'inline' } }}>{m.label}</Box>
+                  </ToggleButton>
+                ))}
+              </ToggleButtonGroup>
+            </Stack>
+          </Stack>
           <Grid container spacing={1.5} alignItems="center" sx={{ p: { xs: 1.5, sm: 2 } }}>
             <Grid item xs={12} md={4}>
               <TextField
@@ -497,12 +633,12 @@ const AdminProductList = () => {
         </Paper>
 
         {/* List */}
-        {isMobile ? (
+        {effectiveView === 'gallery' ? galleryView : effectiveView === 'list' ? compactListView : effectiveView === 'cards' ? (
           <Grid container spacing={1.5}>
             {pageItems.map(product => {
               const f = figuresOf(product);
               return (
-                <Grid item xs={12} sm={6} key={product._id}>
+                <Grid item xs={12} sm={6} lg={4} xl={3} key={product._id}>
                   <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden', height: '100%', display: 'flex', flexDirection: 'column' }}>
                     <Stack direction="row" spacing={1.5} sx={{ p: 2, cursor: productView !== 'trashed' ? 'pointer' : 'default' }} onClick={() => productView !== 'trashed' && navigate(`/admin/product/${product._id}`)}>
                       <ProductThumb product={product} size={56} />
